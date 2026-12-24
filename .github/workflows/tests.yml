@@ -1,0 +1,89 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Linux, GCC 12",             os: ubuntu-24.04, preset: release,    cxx: g++-12 }
+          - { name: "Linux, Clang",              os: ubuntu-24.04, preset: release,    cxx: clang++ }
+          - { name: "Linux, address sanitizer",  os: ubuntu-24.04, preset: debug-asan, cxx: g++ }
+          - { name: "Linux, thread sanitizer",   os: ubuntu-24.04, preset: tsan,       cxx: g++-14 } # the one of GCC 13 does not know pthread_mutex_clocklock
+          - { name: "macOS",                     os: macos-15,     preset: release,    cxx: clang++ }
+          - { name: "Windows",                   os: windows-2022, preset: release }
+    steps:
+      - uses: actions/checkout@v7
+
+      # The tests need the headers of Boost, cm_base itself does not
+      - name: Boost (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-12 g++-14 libboost1.83-dev
+      - name: Boost (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja boost
+      - name: Boost (Windows, only its headers)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $boost = "$env:RUNNER_TEMP/boost"
+          Invoke-WebRequest https://www.nuget.org/api/v2/package/boost/1.87.0 -OutFile boost.zip
+          if ((Get-FileHash boost.zip).Hash -ne "b1ac363eab8223e8331e6bacb0d6bfaa40fa81a3d4a77878fd69db9608112d78") { throw "not the Boost we know" }
+          New-Item -ItemType Directory $boost | Out-Null
+          tar -xf boost.zip -C $boost lib/native/include
+          'add_library(Boost::headers INTERFACE IMPORTED)
+          set_target_properties(Boost::headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/lib/native/include")' > $boost/BoostConfig.cmake
+          'set(PACKAGE_VERSION 1.87.0)
+          set(PACKAGE_VERSION_COMPATIBLE TRUE)' > $boost/BoostConfigVersion.cmake
+          "Boost_DIR=$boost" >> $env:GITHUB_ENV
+      - name: Configure
+        if: runner.os != 'Windows'
+        run: cmake --preset ${{ matrix.preset }}
+        env:
+          CXX: ${{ matrix.cxx }}
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -B build/${{ matrix.preset }} -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build/${{ matrix.preset }} --config Release --parallel 4
+      - name: Test
+        run: ctest --test-dir build/${{ matrix.preset }} -C Release --output-on-failure
+        env:
+          BOOST_TEST_LOG_LEVEL: message
+
+  # In the channel of the pushes, like the cores: the secret DISCORD_WEBHOOK of this repository
+  notify:
+    name: Send Notification to Discord on Failure
+    needs: tests
+    if: failure() && github.event_name == 'push' && github.repository == 'cmangos/cm_base'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: none
+    steps:
+      - uses: rjstone/discord-webhook-notify@v2.3.1
+        with:
+          severity: error
+          description: |
+            **cm_base Tests Failed**
+          details: |
+            - **Branch:** ${{ github.ref_name }}
+            - **Pusher:** ${{ github.event.pusher.name }}
+            - **Author:** ${{ github.event.head_commit.author.name }}
+            - **Commit:** ${{ github.event.head_commit.url }}
+            - **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          webhookUrl: ${{ secrets.DISCORD_WEBHOOK }}
