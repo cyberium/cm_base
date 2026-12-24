@@ -66,10 +66,22 @@ jobs:
         env:
           BOOST_TEST_LOG_LEVEL: message
 
+  # The oldest compiler of the cores and their modules: only built, its system has a Boost too old for the tests
+  old-compiler:
+    name: Linux, Clang 14 (build only)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCM_TESTS=OFF
+        env:
+          CXX: clang++-14
+      - run: cmake --build build --parallel 4
+
   # In the channel of the pushes, like the cores: the secret DISCORD_WEBHOOK of this repository
   notify:
     name: Send Notification to Discord on Failure
-    needs: tests
+    needs: [tests, old-compiler]
     if: failure() && github.event_name == 'push' && github.repository == 'cmangos/cm_base'
     runs-on: ubuntu-latest
     permissions:

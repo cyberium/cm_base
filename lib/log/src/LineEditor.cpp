@@ -318,7 +318,7 @@ std::vector<std::string> LineEditor::complete(std::vector<std::string> lines)
     if (lines.empty())
         return {};
     std::ranges::sort(lines);
-    lines.erase(std::ranges::unique(lines).begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end()), lines.end()); // Clang 14 does not compile that of std::ranges
     auto common = from_utf8(lines.front());
     for (auto const& line : lines)
     {
