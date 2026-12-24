@@ -66,7 +66,12 @@ std::string read(fs::path const& path)
     std::ifstream in{path, std::ios::binary};
     std::stringstream out;
     out << in.rdbuf();
-    return out.str();
+    auto text = out.str();
+#ifdef _WIN32 // the lines of a file end as they do there
+    for (std::size_t at = 0; (at = text.find("\r\n", at)) != std::string::npos;)
+        text.erase(at, 1);
+#endif
+    return text;
 }
 
 std::size_t count_lines(std::string const& text)
@@ -400,7 +405,7 @@ BOOST_AUTO_TEST_CASE(a_size_and_odd_files)
     // Without a limit, nothing is removed.
     make(path, std::string(9'000, 'x') + "\n");
     start("a", 0);
-    BOOST_TEST(fs::file_size(path) == 9'003u);
+    BOOST_TEST(read(path).size() == 9'003u);
     // A file far too big already, of an older version: at the first line. Its only line is too long to be kept.
     start("b", 5'000);
     BOOST_TEST(read(path) == "[older lines removed: this file is limited to 5000 bytes]\na\nb\n");

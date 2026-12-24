@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// What writes the lines: the screen, files, a function. The files and the Windows console are spdlog's sinks.
+// What writes the lines: the screen, files, a function. The patterns, and the writing of files, are spdlog's.
 #include "Output.h"
+#include "Prompt.h"
 
 #include <spdlog/details/file_helper.h>
 #include <spdlog/details/os.h>
@@ -19,7 +20,10 @@
 
 #ifdef _WIN32
 #include <io.h>
-#include <spdlog/sinks/wincolor_sink.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -347,78 +351,15 @@ private:
     memory_buf_t m_buffer;
 };
 
-#ifdef _WIN32
-
-// spdlog's sinks for the Windows console, which has its own colours.
+// A terminal, a pipe or a file. Many lines at once, with their colours in the text: much faster than a call for each, above
+// all on Windows. On POSIX, without ever being stuck in it. (spdlog's sinks wait inside fwrite: a terminal that takes nothing
+// would then hold the end of the program.)
 class ScreenWriter final : public Writer
 {
 public:
     explicit ScreenWriter(ScreenOptions const& options)
-        : m_errors_apart(options.errors_to_stderr), m_colored(wants_color(options.use_color, screen_is_terminal())),
-          // On a console, always its own functions: the others do not know UTF-8. Without colours, all levels have the same.
-          m_out(spdlog::color_mode::automatic), m_err(spdlog::color_mode::automatic)
-    {
-        set_pattern(options.pattern);
-        set_colors(options.colors);
-    }
-    void write(Line const& line) override
-    {
-        m_current = &line;
-        auto message = Formatter::message(line);
-        // One of spdlog's levels for each of ours: it chooses the colour.
-        message.level = static_cast<spdlog::level::level_enum>(line.level);
-        if (m_errors_apart && line.level == Level::error)
-            m_err.log(message);
-        else
-            m_out.log(message);
-    }
-    void flush() override
-    {
-        m_out.flush();
-        m_err.flush();
-    }
-    void set_pattern(std::string const& pattern) override
-    {
-        m_out.set_formatter(Formatter::make(pattern, &m_current));
-        m_err.set_formatter(Formatter::make(pattern, &m_current));
-    }
-    [[nodiscard]] std::chrono::seconds patience() const noexcept override { return std::chrono::seconds{screen_is_terminal() ? 2 : 10}; }
-    void set_colors(Colors const& colors) override
-    {
-        for (auto level = 0; level <= static_cast<int>(Level::debug); ++level)
-        {
-            auto const attribute = to_attribute(m_colored ? color_of(colors, static_cast<Level>(level)) : Color::none);
-            m_out.set_color(static_cast<spdlog::level::level_enum>(level), attribute);
-            m_err.set_color(static_cast<spdlog::level::level_enum>(level), attribute);
-        }
-    }
-
-private:
-    static std::uint16_t to_attribute(Color color) noexcept
-    {
-        // Red, green and blue are the bits 4, 2 and 1 there; 1, 2 and 4 in the order of the terminals. 8: bright.
-        if (color == Color::none)
-            return 7;
-        auto const index = static_cast<unsigned>(color) - 1;
-        return static_cast<std::uint16_t>(((index & 1U) << 2U) | (index & 2U) | ((index & 4U) >> 2U) | (index & 8U));
-    }
-    bool m_errors_apart;
-    bool m_colored;
-    Line const* m_current = nullptr;
-    spdlog::sinks::wincolor_stdout_sink_st m_out;
-    spdlog::sinks::wincolor_stderr_sink_st m_err;
-};
-
-#else
-
-// A terminal or a pipe, written without ever being stuck in it. (spdlog's sinks wait inside fwrite: a terminal that takes
-// nothing would then hold the end of the program.)
-class ScreenWriter final : public Writer
-{
-public:
-    explicit ScreenWriter(ScreenOptions const& options)
-        : m_errors_apart(options.errors_to_stderr), m_out(STDOUT_FILENO, options.use_color),
-          m_err(STDERR_FILENO, options.use_color), m_colors(options.colors),
+        : m_errors_apart(options.errors_to_stderr), m_out(1, options.use_color),
+          m_err(2, options.use_color), m_colors(options.colors),
           m_formatter(Formatter::make(options.pattern, &m_current))
     {
     }
@@ -429,6 +370,11 @@ public:
         if (m_last != &screen && m_last != nullptr)
             send(*m_last);
         m_last = &screen;
+        if (line.channel == &plain_text)
+        {
+            screen.waiting += line.text + "\n";
+            return;
+        }
         m_current = &line;
         m_line.clear();
         auto const message = Formatter::message(line);
@@ -446,7 +392,7 @@ public:
         }
         else
             screen.waiting += text;
-        if (screen.waiting.size() >= 4096)
+        if (screen.waiting.size() >= piece)
             send(screen);
     }
     void flush() override
@@ -456,19 +402,59 @@ public:
     }
     void set_pattern(std::string const& pattern) override { m_formatter = Formatter::make(pattern, &m_current); }
     void set_colors(Colors const& colors) override { m_colors = colors; }
+    void set_prompt(std::shared_ptr<Prompt> prompt) override { m_prompt = std::move(prompt); }
     [[nodiscard]] std::chrono::seconds patience() const noexcept override { return std::chrono::seconds{screen_is_terminal() ? 2 : 10}; }
     void give_up() noexcept override { m_given_up = true; }
 
 private:
+#ifdef _WIN32
+    struct Screen
+    {
+        Screen(int standard, UseColor use) : file(standard == 1 ? stdout : stderr), console(::GetStdHandle(standard == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE))
+        {
+            // Colours in the text: since Windows 10. Before, there are none.
+            is_terminal = ::GetConsoleMode(console, &mode) != 0;
+            bool const understood = !is_terminal || ::SetConsoleMode(console, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+            color = understood && wants_color(use, is_terminal);
+        }
+        Screen(Screen const&) = delete;
+        Screen& operator=(Screen const&) = delete;
+        ~Screen()
+        {
+            if (is_terminal)
+                ::SetConsoleMode(console, mode);
+        }
+        // Text selected in the window holds this.
+        std::size_t write(std::string_view text, bool& gone) const
+        {
+            if (!is_terminal)
+            {
+                gone = std::fwrite(text.data(), 1, text.size(), file) != text.size() || std::fflush(file) != 0;
+                return text.size();
+            }
+            auto const wide = to_wide(text);
+            DWORD done = 0;
+            gone = ::WriteConsoleW(console, wide.data(), static_cast<DWORD>(wide.size()), &done, nullptr) == 0;
+            return text.size();
+        }
+        std::FILE* file;
+        HANDLE console;
+        DWORD mode = 0;
+        bool is_terminal = false;
+        bool color = false;
+        std::string waiting;
+    };
+    static constexpr std::size_t piece = 8192;
+#else
     struct Screen
     {
         Screen(int standard, UseColor use) : fd(standard)
         {
-            bool const terminal = ::isatty(standard) != 0;
-            color = wants_color(use, terminal);
+            is_terminal = ::isatty(standard) != 0;
+            color = wants_color(use, is_terminal);
             // A terminal is opened again for ourselves, never blocking; the shell's own access to it is not changed.
             std::array<char, 256> name{};
-            if (terminal && ::ttyname_r(standard, name.data(), name.size()) == 0)
+            if (is_terminal && ::ttyname_r(standard, name.data(), name.size()) == 0)
                 if (int const own = ::open(name.data(), O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC); own >= 0)
                     fd = own;
             is_own = fd != standard;
@@ -480,32 +466,55 @@ private:
             if (is_own)
                 ::close(fd);
         }
+        // Waits a tenth of a second at most. 0: it takes nothing.
+        std::size_t write(std::string_view text, bool& gone) const
+        {
+            if (!is_ready())
+                return 0;
+            // Small pieces: a terminal that stops taking text is seen before the next one.
+            auto const written = ::write(fd, text.data(), std::min<std::size_t>(text.size(), 1024));
+            gone = written < 0 && errno != EINTR && errno != EAGAIN;
+            return written > 0 ? static_cast<std::size_t>(written) : 0;
+        }
+        [[nodiscard]] bool is_ready() const
+        {
+            pollfd entry{fd, POLLOUT, 0};
+            return ::poll(&entry, 1, 100) > 0;
+        }
         int fd;
         bool is_own = false;
+        bool is_terminal = false;
         bool color = false;
         std::string waiting;
     };
+    static constexpr std::size_t piece = 4096;
+#endif
 
     void send(Screen& screen)
     {
-        std::string_view text = screen.waiting;
-        while (!text.empty() && !m_given_up)
+        if (screen.waiting.empty())
+            return;
+        std::unique_lock<std::timed_mutex> held;
+        if (m_prompt && screen.is_terminal)
         {
-            pollfd entry{screen.fd, POLLOUT, 0};
-            int const ready = ::poll(&entry, 1, 100);
-            if (ready == 0 || (ready < 0 && errno == EINTR))
-                continue; // it takes nothing: see whether we stop
-            // Small pieces: a terminal that stops taking text is seen before the next one.
-            auto const written = ::write(screen.fd, text.data(), std::min<std::size_t>(text.size(), 1024));
-            if (written < 0 && errno != EINTR && errno != EAGAIN)
-                break; // it is gone
-            if (written > 0)
-                text.remove_prefix(static_cast<std::size_t>(written));
+#ifndef _WIN32
+            // A terminal that takes nothing is waited for without holding it.
+            while (!m_given_up && !screen.is_ready())
+            {
+            }
+#endif
+            held = m_prompt->hold(m_given_up);
+            if (held)
+                screen.waiting = m_prompt->around(screen.waiting);
         }
+        std::string_view text = screen.waiting;
+        for (bool gone = false; !text.empty() && !m_given_up && !gone;)
+            text.remove_prefix(screen.write(text, gone));
         screen.waiting.clear();
     }
 
     bool m_errors_apart;
+    std::shared_ptr<Prompt> m_prompt;
     Screen m_out;
     Screen m_err;
     Screen* m_last = nullptr;
@@ -515,8 +524,6 @@ private:
     memory_buf_t m_line;
     std::atomic<bool> m_given_up = false;
 };
-
-#endif
 
 } // namespace
 

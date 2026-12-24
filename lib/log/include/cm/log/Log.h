@@ -14,8 +14,7 @@
 // in its window, Ctrl-S) or a slow disk holds neither the server nor the other outputs. An output that is too far behind
 // loses lines, and says how many at the place where they are missing.
 //
-// The look of the lines (patterns), the rotation of the files and the Windows console are spdlog's, which this header does
-// not show.
+// The look of the lines (patterns) is spdlog's, which this header does not show.
 #pragma once
 
 #include <chrono>
@@ -134,6 +133,16 @@ struct FunctionOptions
     std::function<void(Level, std::string_view line)> call;
 };
 
+// A line to type commands, always at the bottom of the terminal, under the log. History (up, down), Tab.
+struct ConsoleOptions
+{
+    std::string prompt = "> ";
+    // Called by the console's thread with a line that was typed: it gives it to who runs the commands, and comes back.
+    std::function<void(std::string const& line)> command;
+    // Whole lines that begin with this one, for Tab. The same thread.
+    std::function<std::vector<std::string>(std::string const& line)> complete = {};
+};
+
 namespace detail
 {
 struct ChannelData;
@@ -188,6 +197,14 @@ public:
     Output add_function(FunctionOptions options);
     // Writes what waits there first.
     void remove(Output const& output);
+
+    // Opens the console on this screen. False when there is no terminal to type in (a service, a pipe, a job in the
+    // background, a Windows before 10): nothing changes then. Ctrl-C stays what the program makes of it. One per program.
+    bool open_console(Output const& screen, ConsoleOptions options);
+    // The terminal is as it was before, also when the program ends or crashes (with save_on_crash). Not from a callback.
+    void close_console() noexcept;
+    // Text for one output alone, as it is, in its place among the lines of the log: the answer to a command.
+    void print(Output const& output, std::string_view text) noexcept;
 
     // The channel of that name, made at the first call. `private_channel`: only in the outputs that name it (a journal of
     // commands, of characters...).

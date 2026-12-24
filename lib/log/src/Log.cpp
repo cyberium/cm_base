@@ -2,6 +2,7 @@
 #include <cm/log/Log.h>
 
 #include "Output.h"
+#include "Prompt.h"
 
 #include <spdlog/details/os.h>
 
@@ -14,6 +15,9 @@
 #include <utility>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <ctime>
@@ -99,6 +103,8 @@ struct State
     mutable std::mutex mutex; // the lists; and two lines are in the same order in every output
     std::map<std::string, std::unique_ptr<ChannelData>, std::less<>> channels; // before the outputs, whose last lines use them
     std::vector<std::shared_ptr<Output>> outputs;
+    std::shared_ptr<Prompt> prompt;
+    std::weak_ptr<Output> prompt_screen;
 
     std::shared_ptr<Output> add(std::unique_ptr<Writer> writer, Level level, std::vector<std::string> const& names, std::size_t max_bytes)
     {
@@ -166,6 +172,7 @@ LPTOP_LEVEL_EXCEPTION_FILTER previous_filter = nullptr;
 LONG WINAPI on_crash(EXCEPTION_POINTERS* what)
 {
     wait_for_all();
+    detail::restore_terminal();
     return previous_filter != nullptr ? previous_filter(what) : EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -175,6 +182,7 @@ void(__cdecl* previous_abort)(int) = SIG_DFL;
 void __cdecl on_abort(int signal)
 {
     wait_for_all();
+    detail::restore_terminal();
     std::signal(SIGABRT, previous_abort);
     if (previous_abort != SIG_DFL && previous_abort != SIG_IGN)
         previous_abort(signal);
@@ -199,6 +207,7 @@ void on_crash(int signal)
 {
     auto const error = errno;
     wait_for_all(); // each thread that crashes: the first one to go on ends the program
+    detail::restore_terminal();
     // As before us: raised again, blocked until this handler returns.
     for (std::size_t i = 0; i < crash_signals.size(); ++i)
         if (crash_signals[i] == signal)
@@ -232,6 +241,7 @@ Log::Log() : m_state(std::make_unique<detail::State>()) {}
 
 Log::~Log()
 {
+    close_console();
     for (auto const& output : m_state->outputs)
         forget(output.get());
 }
@@ -277,6 +287,47 @@ void Log::remove(Output const& output)
     forget(gone.get());
     std::lock_guard const lock{m_state->mutex};
     std::erase(m_state->outputs, gone);
+}
+
+bool Log::open_console(Output const& screen, ConsoleOptions options)
+{
+    auto const output = screen.m_output.lock();
+    if (!output || m_state->prompt)
+        return false;
+    auto prompt = detail::Prompt::open(std::move(options));
+    if (!prompt)
+        return false;
+    output->change([&](detail::Writer& writer) { writer.set_prompt(prompt); });
+    m_state->prompt = std::move(prompt);
+    m_state->prompt_screen = output;
+    return true;
+}
+
+void Log::close_console() noexcept
+{
+    auto const prompt = std::exchange(m_state->prompt, nullptr);
+    if (!prompt)
+        return;
+    // The last lines come above the line; the screen keeps its share of the prompt, closed, which changes nothing any more.
+    if (auto const output = m_state->prompt_screen.lock())
+        static_cast<void>(output->flush(std::chrono::steady_clock::now() + std::chrono::seconds{1}));
+    prompt->close();
+}
+
+void Log::print(Output const& output, std::string_view text) noexcept
+{
+    if (text.ends_with('\n')) // the writers add it
+        text.remove_suffix(1);
+    try
+    {
+        std::lock_guard const lock{m_state->mutex};
+        if (auto const to = output.m_output.lock())
+            to->push(std::make_shared<detail::Line const>(detail::Line{
+                Level::info, &detail::plain_text, std::chrono::system_clock::now(), 0, std::string{text}}));
+    }
+    catch (...) // NOLINT(bugprone-empty-catch): out of memory; the text is lost
+    {
+    }
 }
 
 Channel Log::channel(std::string_view name, std::string_view tag, bool private_channel)

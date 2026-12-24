@@ -35,6 +35,11 @@ struct Line
     std::string text;
 };
 
+class Prompt;
+
+// The channel of Log::print(): the text as it is, without a pattern.
+inline ChannelData const plain_text{"text", {}, false};
+
 // Writes lines; used by the output's thread only. May throw: the line is lost.
 class Writer
 {
@@ -47,6 +52,7 @@ public:
     virtual void flush() {}
     virtual void set_pattern(std::string const& pattern) = 0;
     virtual void set_colors(Colors const& /*colors*/) {}
+    virtual void set_prompt(std::shared_ptr<Prompt> /*prompt*/) {} // nothing: none
     // How long the end of the program may wait for what is left to write.
     [[nodiscard]] virtual std::chrono::seconds patience() const noexcept { return std::chrono::seconds{10}; }
     // Stop waiting for what takes nothing. From any thread.

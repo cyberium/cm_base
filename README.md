@@ -4,7 +4,7 @@ What the CMaNGOS programs have in common, so that it is written once. C++20 (GCC
 
 | Part | Target | What |
 |---|---|---|
-| `log` | `cm::log` | the log of a server: a coloured screen, files that rotate, other destinations; who writes a line never waits |
+| `log` | `cm::log` | the log of a server: a coloured screen, files that rotate, other destinations; who writes a line never waits. And its console: a line to type commands, always under the log |
 
 Each part is a library of its own. A program takes the ones it wants:
 
