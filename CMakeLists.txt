@@ -9,7 +9,7 @@ project(cm_base
 # Built alone, or taken by another project with FetchContent: it then names the parts it wants. A part only looks for, or
 # downloads, what it needs itself.
 option(CM_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
-set(CM_BASE_PARTS "log" CACHE STRING "Parts to build: log")
+set(CM_BASE_PARTS "log;paths" CACHE STRING "Parts to build: log, paths")
 
 option(CM_COVERAGE "Measure what the tests cover (GCC, gcov)" OFF)
 if(CM_COVERAGE)
