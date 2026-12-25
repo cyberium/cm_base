@@ -10,7 +10,7 @@ project(cm_base
 # downloads, what it needs itself.
 option(CM_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 option(CM_FUZZ "Build the fuzzers (Clang)" OFF)
-set(CM_BASE_ALL_PARTS bytes crypto link log paths store)
+set(CM_BASE_ALL_PARTS bytes crypto link log net paths store)
 if(PROJECT_IS_TOP_LEVEL)
     set(CM_BASE_PARTS "${CM_BASE_ALL_PARTS}" CACHE STRING "Parts to build")
 else()
@@ -35,11 +35,16 @@ endif()
 
 include(cmake/CmHelpers.cmake)
 
-# The parts that others need.
-if("crypto" IN_LIST CM_BASE_PARTS OR "link" IN_LIST CM_BASE_PARTS OR "store" IN_LIST CM_BASE_PARTS)
-    list(PREPEND CM_BASE_PARTS bytes)
-    list(REMOVE_DUPLICATES CM_BASE_PARTS)
+# The parts that others need, before them.
+if("link" IN_LIST CM_BASE_PARTS)
+    list(PREPEND CM_BASE_PARTS net)
 endif()
+foreach(part crypto link net store)
+    if(part IN_LIST CM_BASE_PARTS)
+        list(PREPEND CM_BASE_PARTS bytes)
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES CM_BASE_PARTS)
 foreach(part IN LISTS CM_BASE_PARTS)
     add_subdirectory(lib/${part})
 endforeach()

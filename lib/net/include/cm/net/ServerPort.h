@@ -2,7 +2,7 @@
 // The option of a server's acceptor, set before bind(): the port is free again as soon as the server stops, and nobody else
 // takes it while it runs.
 //
-//   acceptor.set_option(link::ServerPort{true}, error);
+//   acceptor.set_option(net::ServerPort{true}, error);
 #pragma once
 
 #include <boost/asio/socket_base.hpp>
@@ -11,7 +11,7 @@
 #include <boost/asio/detail/socket_option.hpp>
 #endif
 
-namespace cm::link
+namespace cm::net
 {
 
 #ifdef _WIN32
@@ -21,4 +21,4 @@ using ServerPort = boost::asio::detail::socket_option::boolean<SOL_SOCKET, SO_EX
 using ServerPort = boost::asio::socket_base::reuse_address;
 #endif
 
-} // namespace cm::link
+} // namespace cm::net

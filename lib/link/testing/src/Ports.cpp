@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <cm/link/test/Ports.h>
 
-#include <cm/link/ServerPort.h>
+#include <cm/net/ServerPort.h>
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -129,7 +129,7 @@ bool port_is_free(std::uint16_t port)
         return false;
     // No SO_REUSEADDR: a port with a listener, or connections still in TIME_WAIT, counts as taken.
 #ifdef _WIN32
-    acceptor.set_option(ServerPort{true}, error); // else, a listener on one address does not count
+    acceptor.set_option(net::ServerPort{true}, error); // else, a listener on one address does not count
 #endif
     acceptor.bind({boost::asio::ip::address_v4::any(), port}, error);
     return !error;

@@ -9,6 +9,7 @@ What the CMaNGOS programs have in common, so that it is written once. C++20, MIT
 | `bytes` | `cm::bytes` | binary messages read and written within their limits, `cm::expected` |
 | `crypto` | `cm::crypto` | SRP6, HMAC, authenticator codes, random numbers |
 | `store` | `cm::store` | one database class for SQLite, MySQL, MariaDB and PostgreSQL, and its asynchronous form; tables described once in C++, migrations; settings |
+| `net` | `cm::net` | a network server with coroutines, on Asio: connections, time limits, slow clients, a clean stop; bytes only |
 | `link` | `cm::link` | an encrypted link between two servers (TLS 1.3, pinned keys), which comes back by itself |
 
 Each part is a library of its own. A program takes the ones it wants:
@@ -30,6 +31,7 @@ CMake 3.25, and GCC 14, Clang 19 or Visual Studio 2022. Then, for each part:
 | `log` | spdlog, downloaded |
 | `paths`, `bytes` | |
 | `crypto` | OpenSSL 3 |
+| `net` | Boost |
 | `link` | OpenSSL 3, Boost |
 | `store` | OpenSSL 3, Boost, SQLite; libpq for PostgreSQL, if it is there |
 
