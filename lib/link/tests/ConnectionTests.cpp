@@ -606,9 +606,10 @@ BOOST_AUTO_TEST_CASE(enrols_once_and_retries_failures)
 
     // The server is gone: the first attempt comes 250 ms ± 25 % after the cut, then the failures wait longer and
     // longer (500, 1000 ms ± 25 %).
+    // Windows takes 2 s to say that a port is closed.
     auto const port = server.port();
     server.stop();
-    BOOST_REQUIRE(run_until(io, [&] { return waits.size() >= 3; }, 5s));
+    BOOST_REQUIRE(run_until(io, [&] { return waits.size() >= 3; }, 15s));
     BOOST_TEST(waits[0].count() >= 375);
     BOOST_TEST(waits[0].count() <= 625);
     BOOST_TEST(waits[1].count() >= 750);

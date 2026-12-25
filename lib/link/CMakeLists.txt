@@ -13,7 +13,7 @@ target_link_libraries(cm_link PUBLIC cm::bytes cm::boost OpenSSL::SSL OpenSSL::C
 # For the tests of the programs too: a proxy that cuts, freezes and slows; ports reserved per test process.
 add_library(cm_link_testing STATIC EXCLUDE_FROM_ALL testing/src/FaultProxy.cpp testing/src/Ports.cpp)
 add_library(cm::link_testing ALIAS cm_link_testing)
-target_include_directories(cm_link_testing PUBLIC testing/include)
+target_include_directories(cm_link_testing PUBLIC testing/include include)
 target_compile_features(cm_link_testing PUBLIC cxx_std_20)
 target_link_libraries(cm_link_testing PUBLIC cm::boost Threads::Threads PRIVATE cm_warnings)
 

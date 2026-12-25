@@ -651,6 +651,7 @@ BOOST_FIXTURE_TEST_CASE(a_stopped_listener_accepts_nothing, Link)
     {
         listen();
         auto options = client_options();
+        options.timing.handshake_timeout = 4s; // Windows takes 2 s to say that a port is closed
         listener->stop();
         run_for(20ms);
         auto const client = connect(options, client_tls);
@@ -669,6 +670,18 @@ BOOST_FIXTURE_TEST_CASE(a_stopped_listener_accepts_nothing, Link)
         BOOST_TEST_MESSAGE("port " << options.port << " taken by another process meanwhile: again");
     }
     BOOST_FAIL("the port was taken by another process five times in a row");
+}
+
+BOOST_FIXTURE_TEST_CASE(a_port_in_use_is_refused, Link)
+{
+    listen();
+    for (auto const* address : {"127.0.0.1", "0.0.0.0"})
+    {
+        auto const second = Listener::listen(io.get_executor(), server_tls,
+                                             {asio::ip::make_address(address), listener->local_endpoint().port()}, authority,
+                                             server_options, [](std::shared_ptr<Connection>) {});
+        BOOST_TEST(!second.has_value(), address);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(bad_arguments, Link)

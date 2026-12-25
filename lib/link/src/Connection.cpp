@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include <cm/link/Connection.h>
 
+#include <cm/link/ServerPort.h>
+
 #include <boost/asio/connect.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/post.hpp>
@@ -1287,7 +1289,7 @@ cm::expected<std::shared_ptr<Listener>, Error> Listener::listen(const asio::any_
     boost::system::error_code error;
     acceptor.open(endpoint.protocol(), error);
     if (!error)
-        acceptor.set_option(tcp::acceptor::reuse_address(true), error);
+        acceptor.set_option(ServerPort{true}, error);
     if (!error)
         acceptor.bind(endpoint, error);
     if (!error)
