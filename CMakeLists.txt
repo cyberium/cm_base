@@ -9,7 +9,13 @@ project(cm_base
 # Built alone, or taken by another project with FetchContent: it then names the parts it wants. A part only looks for, or
 # downloads, what it needs itself.
 option(CM_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
-set(CM_BASE_PARTS "log;paths" CACHE STRING "Parts to build: log, paths")
+option(CM_FUZZ "Build the fuzzers (Clang)" OFF)
+set(CM_BASE_ALL_PARTS bytes log paths)
+if(PROJECT_IS_TOP_LEVEL)
+    set(CM_BASE_PARTS "${CM_BASE_ALL_PARTS}" CACHE STRING "Parts to build")
+else()
+    set(CM_BASE_PARTS "log;paths" CACHE STRING "Parts to build: ${CM_BASE_ALL_PARTS}")
+endif()
 
 option(CM_COVERAGE "Measure what the tests cover (GCC, gcov)" OFF)
 if(CM_COVERAGE)
@@ -29,6 +35,11 @@ endif()
 
 include(cmake/CmHelpers.cmake)
 
+# The parts that others need.
+if("crypto" IN_LIST CM_BASE_PARTS OR "link" IN_LIST CM_BASE_PARTS OR "store" IN_LIST CM_BASE_PARTS)
+    list(PREPEND CM_BASE_PARTS bytes)
+    list(REMOVE_DUPLICATES CM_BASE_PARTS)
+endif()
 foreach(part IN LISTS CM_BASE_PARTS)
     add_subdirectory(lib/${part})
 endforeach()

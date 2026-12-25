@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# For the parts of cm_base, and for a program that takes them: warnings, tests, fuzzers.
 include_guard(GLOBAL)
 
 # Warnings for our own code.
@@ -16,16 +17,34 @@ if(CM_WARNINGS_AS_ERRORS)
     target_compile_options(cm_warnings INTERFACE $<IF:$<BOOL:${MSVC}>,/WX,-Werror>)
 endif()
 
-# cm_add_test(<name> SOURCES <files...> [LIBS <targets...>]): a test program, with Boost.Test (its headers only).
+# What every test may include: cm/test/TempDir.h...
+add_library(cm_test_support INTERFACE)
+target_include_directories(cm_test_support INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../tests/include")
+
+# cm_add_test(<name> SOURCES <files...> [LIBS <targets...>] [TIMEOUT <seconds>]): a test program, with Boost.Test (its
+# headers only: one file defines BOOST_TEST_MODULE and includes <boost/test/included/unit_test.hpp>).
 function(cm_add_test name)
     if(NOT CM_TESTS)
         return()
     endif()
-    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
-    find_package(Boost 1.83 CONFIG REQUIRED)
+    cmake_parse_arguments(ARG "" "TIMEOUT" "SOURCES;LIBS" ${ARGN})
+    if(NOT ARG_TIMEOUT)
+        set(ARG_TIMEOUT 120)
+    endif()
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CmBoost.cmake")
     add_executable(${name} ${ARG_SOURCES})
-    target_link_libraries(${name} PRIVATE ${ARG_LIBS} Boost::headers cm_warnings)
-    target_compile_definitions(${name} PRIVATE BOOST_ALL_NO_LIB) # its headers only
+    target_link_libraries(${name} PRIVATE ${ARG_LIBS} cm::boost cm_test_support cm_warnings)
     add_test(NAME ${name} COMMAND ${name})
-    set_tests_properties(${name} PROPERTIES TIMEOUT 120)
+    set_tests_properties(${name} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
+endfunction()
+
+# cm_add_fuzzer(<name> SOURCES <files...> [LIBS <targets...>]): only with CM_FUZZ (Clang, libFuzzer).
+function(cm_add_fuzzer name)
+    if(NOT CM_FUZZ)
+        return()
+    endif()
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
+    add_executable(${name} ${ARG_SOURCES})
+    target_link_libraries(${name} PRIVATE ${ARG_LIBS} cm_warnings)
+    target_link_options(${name} PRIVATE -fsanitize=fuzzer)
 endfunction()

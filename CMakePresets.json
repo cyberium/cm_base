@@ -6,7 +6,7 @@
     { "name": "debug-asan", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" } },
     { "name": "tsan", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer" } }
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -Wno-tsan" } }
   ],
   "buildPresets": [
     { "name": "release", "configurePreset": "release" },
