@@ -23,7 +23,7 @@ Each part is a library of its own. A program takes the ones it wants:
 
 ## What it needs
 
-CMake 3.25 and GCC 14, or a compiler of the same age. Then, for each part:
+CMake 3.25, and GCC 14, Clang 18 or Visual Studio 2022. Then, for each part:
 
 | Part | Libraries |
 |---|---|
