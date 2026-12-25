@@ -21,22 +21,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "Linux, GCC 12",             os: ubuntu-24.04, preset: release,    cxx: g++-12 }
+          - { name: "Linux, GCC 14",             os: ubuntu-24.04, preset: release,    cxx: g++-14 }
           - { name: "Linux, Clang",              os: ubuntu-24.04, preset: release,    cxx: clang++ }
-          - { name: "Linux, address sanitizer",  os: ubuntu-24.04, preset: debug-asan, cxx: g++ }
-          - { name: "Linux, thread sanitizer",   os: ubuntu-24.04, preset: tsan,       cxx: g++-14 } # the one of GCC 13 does not know pthread_mutex_clocklock
+          - { name: "Linux, address sanitizer",  os: ubuntu-24.04, preset: debug-asan, cxx: g++-14 }
+          - { name: "Linux, thread sanitizer",   os: ubuntu-24.04, preset: tsan,       cxx: g++-14 }
           - { name: "macOS",                     os: macos-15,     preset: release,    cxx: clang++ }
-          - { name: "Windows",                   os: windows-2022, preset: release }
+          - { name: "Windows, log",              os: windows-2022, preset: release,                  parts: log;paths }
     steps:
       - uses: actions/checkout@v7
 
-      # The tests need the headers of Boost, cm_base itself does not
-      - name: Boost (Linux)
+      - name: Libraries (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-12 g++-14 libboost1.83-dev
-      - name: Boost (macOS)
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14 libboost1.83-dev libssl-dev libsqlite3-dev libpq-dev
+      - name: Libraries (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja boost
+        run: brew install ninja boost openssl@3 sqlite libpq
       - name: Boost (Windows, only its headers)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -53,12 +52,12 @@ jobs:
           "Boost_DIR=$boost" >> $env:GITHUB_ENV
       - name: Configure
         if: runner.os != 'Windows'
-        run: cmake --preset ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }} ${{ matrix.parts && format('-DCM_BASE_PARTS="{0}"', matrix.parts) }}
         env:
           CXX: ${{ matrix.cxx }}
       - name: Configure (Windows)
         if: runner.os == 'Windows'
-        run: cmake -B build/${{ matrix.preset }} -G "Visual Studio 17 2022" -A x64
+        run: cmake -B build/${{ matrix.preset }} -G "Visual Studio 17 2022" -A x64 -DCM_BASE_PARTS="${{ matrix.parts }}"
       - name: Build
         run: cmake --build build/${{ matrix.preset }} --config Release --parallel 4
       - name: Test
@@ -66,22 +65,10 @@ jobs:
         env:
           BOOST_TEST_LOG_LEVEL: message
 
-  # The oldest compiler of the cores and their modules: only built, its system has a Boost too old for the tests
-  old-compiler:
-    name: Linux, Clang 14 (build only)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCM_TESTS=OFF
-        env:
-          CXX: clang++-14
-      - run: cmake --build build --parallel 4
-
   # In the channel of the pushes, like the cores: the secret DISCORD_WEBHOOK of this repository
   notify:
     name: Send Notification to Discord on Failure
-    needs: [tests, old-compiler]
+    needs: tests
     if: failure() && github.event_name == 'push' && github.repository == 'cmangos/cm_base'
     runs-on: ubuntu-latest
     permissions:
