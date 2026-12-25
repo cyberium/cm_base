@@ -22,7 +22,7 @@ jobs:
       matrix:
         include:
           - { name: "Linux, GCC 14",             os: ubuntu-24.04, preset: release,    cxx: g++-14 }
-          - { name: "Linux, Clang",              os: ubuntu-24.04, preset: release,    cxx: clang++ }
+          - { name: "Linux, Clang 19",           os: ubuntu-24.04, preset: release,    cxx: clang++-19 }
           - { name: "Linux, address sanitizer",  os: ubuntu-24.04, preset: debug-asan, cxx: g++-14 }
           - { name: "Linux, thread sanitizer",   os: ubuntu-24.04, preset: tsan,       cxx: g++-14 }
           - { name: "macOS",                     os: macos-15,     preset: release,    cxx: clang++ }
@@ -32,7 +32,7 @@ jobs:
 
       - name: Libraries (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14 libboost1.83-dev libssl-dev libsqlite3-dev libpq-dev
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14 clang-19 libboost1.83-dev libssl-dev libsqlite3-dev libpq-dev
       - name: Libraries (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja boost openssl@3 sqlite libpq
