@@ -10,6 +10,7 @@
 #include <boost/asio/connect.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/local/stream_protocol.hpp>
 #include <boost/asio/post.hpp>
@@ -358,6 +359,155 @@ BOOST_AUTO_TEST_CASE(addresses)
         BOOST_TEST(parse_address(good).has_value(), good);
     for (auto const* bad : {"", "10.1.2", "10.1.2.3.4", "10.1.2.300", "1", "host.example", " 10.1.2.3"})
         BOOST_TEST(!parse_address(bad).has_value(), bad);
+}
+
+// Whatever a session, a journal or `fill` throws, the server goes on, and nobody keeps a place.
+BOOST_AUTO_TEST_CASE(anything_thrown)
+{
+    Place place{[](Client client) -> asio::awaitable<void> {
+                    static_cast<void>(co_await client->read(1));
+                    try
+                    {
+                        client->send(4, [](std::span<std::uint8_t>) { throw std::runtime_error{"in fill"}; });
+                    }
+                    catch (std::runtime_error const&)
+                    {
+                        client->send(bytes("ok")); // no trace of the other one
+                    }
+                    client->expires_after(5s);
+                    static_cast<void>(co_await client->read(1));
+                    throw 42;
+                },
+        {.max_per_address = 1}};
+    for (int i = 0; i < 3; ++i)
+    {
+        auto socket = place.connect();
+        asio::write(socket, asio::buffer(std::string{"x"}));
+        BOOST_TEST(read(socket, 2) == "ok");
+        asio::write(socket, asio::buffer(std::string{"x"}));
+        BOOST_TEST(read_all(socket).empty());
+        BOOST_TEST(wait([&] { return place.server.connections() == 0; }));
+    }
+    asio::io_context io;
+    std::thread thread;
+    {
+        Server server{io.get_executor(), [](Client client) -> asio::awaitable<void> { client->send(bytes("in")); co_return; },
+            {.max_connections = 1, .linger = 0ms, .problem = [](std::string_view) { throw std::runtime_error{"the journal"}; }}};
+        auto const port = server.listen("127.0.0.1", 0)->port();
+        thread = std::thread{[&] { io.run(); }};
+        asio::io_context outside;
+        for (int i = 0; i < 50; ++i) // many are refused, and said
+        {
+            tcp::socket socket{outside};
+            socket.connect({asio::ip::make_address("127.0.0.1"), port});
+        }
+        BOOST_TEST(wait([&] {
+            tcp::socket socket{outside};
+            socket.connect({asio::ip::make_address("127.0.0.1"), port});
+            return read(socket, 2) == "in";
+        }));
+    }
+    thread.join();
+}
+
+BOOST_AUTO_TEST_CASE(refusals_do_not_fill_the_journal)
+{
+    Place place{[](Client client) -> asio::awaitable<void> { static_cast<void>(co_await client->read(1)); }, {.max_connections = 1}};
+    auto one = place.connect();
+    BOOST_TEST(wait([&] { return place.server.connections() == 1; }));
+    for (int i = 0; i < 200; ++i)
+    {
+        auto other = place.connect();
+        BOOST_TEST(read_all(other).empty());
+    }
+    auto const said = place.said();
+    BOOST_TEST(std::count(said.begin(), said.end(), '\n') == 1);
+}
+
+// "You are banned": said from another thread, then the end.
+BOOST_AUTO_TEST_CASE(a_last_word)
+{
+    std::promise<Client> in;
+    std::string const words(2'000'000, 'b');
+    Place place{[&](Client client) -> asio::awaitable<void> {
+        in.set_value(client);
+        auto const nothing = co_await client->read(1);
+        CHECK(nothing.error() == End::ours);
+        CHECK(!client->send(bytes("no more")));
+    }};
+    auto socket = place.connect();
+    {
+        auto const client = in.get_future().get();
+        BOOST_TEST(client->send(bytes(words)));
+        client->close_after_sending();
+        BOOST_TEST(!client->send(bytes("too late")));
+    }
+    BOOST_TEST((read(socket, words.size()) == words));
+}
+
+// A client that says it has nothing more to send still gets its answer.
+BOOST_AUTO_TEST_CASE(a_client_that_only_listens)
+{
+    std::string const answer(3'000'000, 'a');
+    Place place{[&](Client client) -> asio::awaitable<void> {
+        while (co_await client->read_line())
+            client->send(bytes(answer));
+    }};
+    auto socket = place.connect();
+    asio::write(socket, asio::buffer(std::string{"question\n"}));
+    socket.shutdown(tcp::socket::shutdown_send);
+    BOOST_TEST((read_all(socket) == answer));
+}
+
+BOOST_AUTO_TEST_CASE(limits_as_they_are_said)
+{
+    std::atomic<bool> sent{false};
+    Place place{[&](Client client) -> asio::awaitable<void> {
+                    // Late, but the bytes were there in time.
+                    client->expires_after(300ms);
+                    static_cast<void>(co_await client->read(1));
+                    while (!sent)
+                        std::this_thread::sleep_for(1ms);
+                    std::this_thread::sleep_for(400ms);
+                    auto const late = co_await client->read(3);
+                    CHECK(late.has_value());
+                    client->expires_after(Connection::Clock::duration::max());
+                    auto const line = co_await client->read_line();
+                    CHECK(!line && line.error() == End::too_long);
+                    // Nothing after a close, though it is all there.
+                    client->close();
+                    CHECK(!client->take(1));
+                    auto const closed = co_await client->read(1);
+                    CHECK(closed.error() == End::ours);
+                },
+        {.connection = {.max_message = 1'000}}};
+    auto socket = place.connect();
+    asio::write(socket, asio::buffer(std::string{"xabc"}));
+    sent = true;
+    asio::write(socket, asio::buffer(std::string(3'000, 'l') + "\n"));
+    BOOST_TEST(read_all(socket).empty());
+    BOOST_TEST(allow_many_connections() >= 256u);
+}
+
+// The operators && and || of Asio.
+BOOST_AUTO_TEST_CASE(a_read_or_something_else)
+{
+    using namespace asio::experimental::awaitable_operators;
+    Place place{[](Client client) -> asio::awaitable<void> {
+        for (int i = 0; i < 3; ++i)
+        {
+            asio::steady_timer timer{client->executor(), 20ms};
+            auto const first = co_await (client->read(1) || timer.async_wait(asio::use_awaitable));
+            CHECK(first.index() == 1);
+        }
+        auto const word = co_await client->read(1); // nothing was lost, and it reads again
+        CHECK(word.has_value());
+        client->send(bytes("done"));
+    }};
+    auto socket = place.connect();
+    std::this_thread::sleep_for(200ms);
+    asio::write(socket, asio::buffer(std::string{"x"}));
+    BOOST_TEST(read(socket, 4) == "done");
 }
 
 BOOST_AUTO_TEST_CASE(where_it_listens)

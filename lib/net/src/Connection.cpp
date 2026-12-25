@@ -4,9 +4,9 @@
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/buffer.hpp>
-#include <boost/asio/dispatch.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
@@ -15,7 +15,7 @@
 // Only for the thread sanitizer: Asio counts the users of an executor with a fence, which it does not know.
 #ifdef __SANITIZE_THREAD__
 extern "C" char const* __tsan_default_suppressions();
-extern "C" char const* __tsan_default_suppressions()
+extern "C" __attribute__((weak)) char const* __tsan_default_suppressions()
 {
     return "race:shared_target_executor\n";
 }
@@ -69,6 +69,7 @@ Connection::Connection(Socket socket, Options const& options)
         return;
     m_socket.set_option(asio::ip::tcp::no_delay(true), error); // the writes are grouped here
     m_socket.set_option(asio::socket_base::keep_alive(true), error);
+    m_socket.set_option(asio::socket_base::send_buffer_size(m_options.send_buffer), error);
     // Not peer.size(): after an accept, on Windows, Asio gives the size of its buffer.
     asio::ip::tcp::endpoint endpoint{family == asio::ip::tcp::v4().family() ? asio::ip::tcp::v4() : asio::ip::tcp::v6(), 0};
     std::memcpy(endpoint.data(), peer.data(), endpoint.size());
@@ -90,6 +91,17 @@ Bytes Connection::consume(std::size_t size) noexcept
     return out;
 }
 
+std::optional<End> Connection::over() const noexcept
+{
+    if (m_finishing)
+        return std::nullopt;
+    if (m_leaving)
+        return End::ours;
+    // What a peer said before it left is still given.
+    auto const end = m_end.load();
+    return end == open || end == static_cast<std::uint8_t>(End::peer) ? std::nullopt : std::optional{static_cast<End>(end)};
+}
+
 Connection::Result<void> Connection::fill(std::size_t wanted)
 {
     if (wanted > m_options.max_message)
@@ -103,42 +115,65 @@ Connection::Result<void> Connection::fill(std::size_t wanted)
             std::memmove(m_input.data(), m_input.data() + m_read, ready());
         m_filled -= m_read;
         m_read = 0;
-        if (m_input.size() < std::max(wanted, first_buffer))
-            m_input.resize(std::max(wanted, first_buffer));
+        if (m_input.size() < wanted || m_input.empty()) // twice as large: a long line does not come byte by byte
+            m_input.resize(std::max(wanted, std::min(std::max(first_buffer, m_input.size() * 2), m_options.max_message)));
     }
+    auto const cancelled = co_await asio::this_coro::cancellation_state;
+    bool late = false;
     while (ready() < wanted)
     {
-        if (!is_open())
-            co_return cm::unexpected(why());
+        if (auto const end = over())
+            co_return cm::unexpected(*end);
+        if (m_peer_left || !is_open())
+            co_return cm::unexpected(m_peer_left || m_end == static_cast<std::uint8_t>(End::peer) ? End::peer : End::error);
         if (Clock::now() >= m_read_limit)
-            co_return cm::unexpected(End::timeout);
-        watch(m_read_limit);
+        {
+            // The program was elsewhere meanwhile: what came in time is taken, once.
+            error_code ignored;
+            if (std::exchange(late, true) || m_socket.available(ignored) == 0)
+                co_return cm::unexpected(End::timeout);
+        }
+        else
+            watch(m_read_limit);
         m_reading = true;
+        // The time limit and who cancels the coroutine (the operators && and || of Asio) stop the read the same way.
+        if (cancelled.slot().is_connected())
+            cancelled.slot().assign([this](asio::cancellation_type type) { m_stop_reading.emit(type); });
         auto const [error, size] = co_await m_socket.async_read_some(
             asio::buffer(m_input.data() + m_filled, m_input.size() - m_filled),
             asio::bind_cancellation_slot(m_stop_reading.slot(), quiet));
+        if (cancelled.slot().is_connected())
+            cancelled.slot().clear();
         m_reading = false;
         m_filled += size;
         if (!error)
             continue;
-        if (is_open() && error == asio::error::operation_aborted && Clock::now() >= m_read_limit)
+        if (auto const end = over())
+            co_return cm::unexpected(*end);
+        if (is_open() && error == asio::error::operation_aborted)
             co_return cm::unexpected(End::timeout);
-        shut(error == asio::error::eof || error == asio::error::connection_reset ? End::peer : End::error);
-        co_return cm::unexpected(why());
+        if (error == asio::error::eof) // it may still listen: what it is sent leaves
+        {
+            m_peer_left = true;
+            continue;
+        }
+        shut(error == asio::error::connection_reset ? End::peer : End::error);
     }
     co_return cm::expected<void, End>{};
 }
 
 std::optional<Bytes> Connection::take(std::size_t size)
 {
-    return ready() < size ? std::nullopt : std::optional{consume(size)};
+    return ready() < size || over() ? std::nullopt : std::optional{consume(size)};
 }
 
 Connection::Result<Bytes> Connection::read(std::size_t size)
 {
-    if (ready() < size)
+    if (ready() < size || over())
         if (auto const got = co_await fill(size); !got)
             co_return cm::unexpected(got.error());
+    if (auto const end = over())
+        co_return cm::unexpected(*end);
     co_return consume(size);
 }
 
@@ -147,7 +182,9 @@ Connection::Result<Bytes> Connection::read_some()
     if (ready() == 0)
         if (auto const got = co_await fill(1); !got)
             co_return cm::unexpected(got.error());
-    co_return consume(ready());
+    if (auto const end = over())
+        co_return cm::unexpected(*end);
+    co_return consume(std::min(ready(), m_options.max_message));
 }
 
 Connection::Result<std::string_view> Connection::read_line()
@@ -155,6 +192,8 @@ Connection::Result<std::string_view> Connection::read_line()
     std::size_t seen = 0;
     while (true)
     {
+        if (auto const end = over())
+            co_return cm::unexpected(*end);
         auto const rest = Bytes{m_input}.subspan(m_read, ready());
         auto const end = std::find(rest.begin() + static_cast<std::ptrdiff_t>(seen), rest.end(), std::uint8_t{'\n'});
         if (end != rest.end())
@@ -170,7 +209,8 @@ Connection::Result<std::string_view> Connection::read_line()
 
 void Connection::expires_after(Clock::duration duration)
 {
-    m_read_limit = Clock::now() + duration;
+    auto const now = Clock::now();
+    m_read_limit = duration < Clock::time_point::max() - now ? now + duration : Clock::time_point::max();
     if (m_reading)
         watch(m_read_limit);
 }
@@ -192,7 +232,7 @@ void Connection::watch(Clock::time_point limit)
 void Connection::on_timer()
 {
     auto const now = Clock::now();
-    if (now < m_rings || !is_open()) // moved meanwhile
+    if (now < m_rings || m_shut) // moved meanwhile
         return;
     m_rings = Clock::time_point::max();
     if (now >= m_write_limit)
@@ -216,29 +256,40 @@ bool Connection::send(Bytes bytes)
 std::size_t Connection::waiting() const
 {
     std::lock_guard const lock{m_mutex};
-    return m_waiting.size();
+    return m_waiting.size() + m_flying;
 }
 
 bool Connection::has_room(std::size_t size) noexcept
 {
-    if (!is_open())
+    if (!is_open() || m_leaving)
         return false;
     // One message is always taken, however long.
-    if (m_waiting.empty() || m_waiting.size() + size <= m_options.max_waiting)
+    auto const waiting = m_waiting.size() + m_flying;
+    if (waiting == 0 || waiting + size <= m_options.max_waiting)
         return true;
-    close(End::too_slow);
+    // At once: a shorter message must not take the place of this one.
+    if (condemn(End::too_slow))
+        shut_soon(End::too_slow);
     return false;
 }
 
 void Connection::start_sending()
 {
-    // Later, even from the executor: what a handler sends in several times leaves in one write.
-    asio::post(m_socket.get_executor(), [self = shared_from_this()] { self->write_next(); });
+    try
+    {
+        // Later, even from the executor: what a handler sends in several times leaves in one write.
+        asio::post(m_socket.get_executor(), [self = shared_from_this()] { self->write_next(); });
+    }
+    catch (...) // out of memory: it leaves with the next message
+    {
+        std::lock_guard const lock{m_mutex};
+        m_sending = false;
+    }
 }
 
 void Connection::write_next()
 {
-    if (!is_open())
+    if (!is_open() || m_shut)
         return;
     if (m_written == m_writing.size())
     {
@@ -248,6 +299,7 @@ void Connection::write_next()
         m_writing.clear();
         std::lock_guard const lock{m_mutex};
         m_writing.swap(m_waiting);
+        m_flying = m_writing.size();
         if (m_writing.empty())
         {
             m_sending = false;
@@ -272,14 +324,49 @@ void Connection::on_written(error_code const& error, std::size_t size)
 
 // --- The end ----------------------------------------------------------------------------------------------------
 
-void Connection::close(End why) noexcept
+bool Connection::condemn(End why) noexcept
 {
-    // Out of memory: the connection stays until its peer leaves.
+    auto expected = open;
+    if (!m_end.compare_exchange_strong(expected, static_cast<std::uint8_t>(why)))
+        return false;
+    m_waiting = {};
+    return true;
+}
+
+void Connection::close() noexcept
+{
+    {
+        std::lock_guard const lock{m_mutex};
+        condemn(End::ours);
+    }
+    shut_soon(End::ours);
+}
+
+void Connection::shut_soon(End why) noexcept
+{
     try
     {
         asio::post(m_socket.get_executor(), [self = shared_from_this(), why] { self->shut(why); });
     }
-    catch (...) // NOLINT(bugprone-empty-catch): see above
+    catch (...) // NOLINT(bugprone-empty-catch): out of memory; the time limits close it
+    {
+    }
+}
+
+void Connection::close_after_sending() noexcept
+{
+    {
+        std::lock_guard const lock{m_mutex}; // nothing is sent after this
+        m_leaving = true;
+    }
+    try
+    {
+        asio::post(m_socket.get_executor(), [self = shared_from_this()] {
+            if (self->m_reading && !self->m_finishing)
+                self->m_stop_reading.emit(asio::cancellation_type::all);
+        });
+    }
+    catch (...) // NOLINT(bugprone-empty-catch): out of memory; the next read sees it
     {
     }
 }
@@ -288,11 +375,10 @@ void Connection::shut(End why) noexcept
 {
     {
         std::lock_guard const lock{m_mutex};
-        if (!is_open())
-            return;
-        m_end = static_cast<std::uint8_t>(why);
-        m_waiting = {};
+        condemn(why);
     }
+    if (std::exchange(m_shut, true))
+        return;
     error_code ignored;
     m_socket.shutdown(asio::socket_base::shutdown_both, ignored);
     m_socket.close(ignored);
@@ -309,6 +395,7 @@ asio::awaitable<void> Connection::finish(Clock::duration linger)
     };
     while (is_open() && sending()) // a peer that takes nothing ends it: End::too_slow
         static_cast<void>(co_await m_sent.async_wait(quiet));
+    m_finishing = true;
     expires_after(linger);
     while (is_open())
     {

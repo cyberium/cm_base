@@ -13,6 +13,7 @@
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <exception>
 #include <list>
@@ -20,6 +21,10 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 namespace cm::net
 {
@@ -34,6 +39,19 @@ namespace
 
 constexpr auto quiet = asio::as_tuple(asio::use_awaitable);
 constexpr std::chrono::milliseconds breath{200}; // before accepting again after an error
+constexpr std::chrono::seconds quiet_for{10};    // between two lines about what comes from outside
+
+// Whose places are counted together: an address, or the /64 of an IPv6 one, which a single client has whole.
+std::string owner_of(std::string const& address)
+{
+    error_code error;
+    auto const ip = asio::ip::make_address(address, error);
+    if (error || !ip.is_v6())
+        return address;
+    auto bytes = ip.to_v6().to_bytes();
+    std::fill(bytes.begin() + 8, bytes.end(), std::uint8_t{0});
+    return asio::ip::make_address_v6(bytes).to_string() + "/64";
+}
 
 } // namespace
 
@@ -52,11 +70,55 @@ struct Server::State : std::enable_shared_from_this<State>
     {
     }
 
-    void say(std::string const& text) const
+    void say(std::string const& text) const noexcept
     {
-        if (options.problem)
-            options.problem(text);
+        try
+        {
+            if (options.problem)
+                options.problem(text);
+        }
+        catch (...) // NOLINT(bugprone-empty-catch): nobody else to tell
+        {
+        }
     }
+
+    // What anybody may cause, thousands of times.
+    void say_sometimes(std::string const& text)
+    {
+        std::size_t others = 0;
+        {
+            std::lock_guard const lock{mutex};
+            auto const now = std::chrono::steady_clock::now();
+            if (now < say_again)
+                return static_cast<void>(++unsaid);
+            say_again = now + quiet_for;
+            others = std::exchange(unsaid, 0);
+        }
+        say(others == 0 ? text : text + " (and " + std::to_string(others) + " others not said)");
+    }
+
+    // The place of a client, given back whatever happens to its session.
+    struct Seat
+    {
+        Seat(std::shared_ptr<State> server, std::shared_ptr<Connection> client, std::string whose)
+            : state(std::move(server)), connection(std::move(client)), owner(std::move(whose))
+        {
+        }
+        Seat(Seat&&) = default;
+        Seat& operator=(Seat&&) = delete;
+        ~Seat()
+        {
+            if (!state)
+                return;
+            std::lock_guard const lock{state->mutex};
+            state->connections.erase(connection);
+            if (auto const found = state->per_address.find(owner); found != state->per_address.end() && --found->second == 0)
+                state->per_address.erase(found);
+        }
+        std::shared_ptr<State> state;
+        std::shared_ptr<Connection> connection;
+        std::string owner;
+    };
 
     cm::expected<Endpoint, std::string> open(Endpoint const& endpoint, bool ip, bool both)
     {
@@ -89,18 +151,23 @@ struct Server::State : std::enable_shared_from_this<State>
     {
         while (door->acceptor.is_open())
         {
-            auto [error, socket] = co_await door->acceptor.async_accept(asio::any_io_executor{asio::make_strand(self->executor)}, quiet);
-            if (!door->acceptor.is_open())
-                break;
-            if (!error)
+            std::string problem;
+            try
             {
-                self->welcome(std::move(socket));
-                continue;
+                auto [error, socket] = co_await door->acceptor.async_accept(asio::any_io_executor{asio::make_strand(self->executor)}, quiet);
+                if (!door->acceptor.is_open())
+                    break;
+                if (!error)
+                    self->welcome(std::move(socket));
+                if (!error || error == asio::error::connection_aborted) // it left before
+                    continue;
+                problem = error.message(); // no descriptor left, most likely: the others wait in the queue of the system
             }
-            if (error == asio::error::connection_aborted) // it left before
-                continue;
-            // No descriptor left, most likely: the others wait in the queue of the system.
-            self->say("cannot accept a connection: " + error.message());
+            catch (std::exception const& e) // out of memory: the door stays open
+            {
+                problem = e.what();
+            }
+            self->say_sometimes("cannot accept a connection: " + problem);
             door->pause.expires_after(breath);
             static_cast<void>(co_await door->pause.async_wait(quiet));
         }
@@ -109,49 +176,60 @@ struct Server::State : std::enable_shared_from_this<State>
     void welcome(Protocol::socket socket)
     {
         auto connection = std::make_shared<Connection>(std::move(socket), options.connection);
+        auto owner = owner_of(connection->address());
         std::string refused;
         {
             std::lock_guard const lock{mutex};
             if (stopped)
                 return;
+            auto const found = per_address.find(owner);
+            auto const count = found == per_address.end() ? 0 : found->second;
             if (connections.size() >= options.max_connections)
                 refused = "too many connections (" + std::to_string(options.max_connections) + ")";
-            else if (auto& count = per_address[connection->address()];
-                     options.max_per_address != 0 && !connection->address().empty() && count >= options.max_per_address)
+            else if (options.max_per_address != 0 && !owner.empty() && count >= options.max_per_address)
                 refused = "too many connections from one address (" + std::to_string(count) + ")";
             else
             {
-                ++count;
                 connections.insert(connection);
+                try
+                {
+                    ++per_address[owner];
+                }
+                catch (...)
+                {
+                    connections.erase(connection);
+                    throw;
+                }
             }
         }
         if (!refused.empty()) // the socket closes with the connection
-            return say((connection->address().empty() ? "a client" : connection->address()) + " is refused: " + refused);
+            return say_sometimes((connection->address().empty() ? "a client" : connection->address()) + " is refused: " + refused);
         auto const where = connection->executor();
-        asio::co_spawn(where, run(shared_from_this(), std::move(connection)), asio::detached);
+        asio::co_spawn(where, run(Seat{shared_from_this(), std::move(connection), std::move(owner)}), asio::detached);
     }
 
-    static asio::awaitable<void> run(std::shared_ptr<State> self, std::shared_ptr<Connection> connection)
+    static asio::awaitable<void> run(Seat seat)
     {
+        auto const& connection = seat.connection;
         std::string problem;
         try
         {
-            co_await self->session(connection);
+            co_await seat.state->session(connection);
         }
         catch (std::exception const& e)
         {
             problem = e.what();
         }
+        catch (...)
+        {
+            problem = "an exception of an unknown type";
+        }
         if (!problem.empty())
         {
-            self->say("the session of " + connection->address() + " failed: " + problem);
+            seat.state->say("the session of " + connection->address() + " failed: " + problem);
             connection->close();
         }
-        co_await connection->finish(self->options.linger);
-        std::lock_guard const lock{self->mutex};
-        self->connections.erase(connection);
-        if (auto const found = self->per_address.find(connection->address()); found != self->per_address.end() && --found->second == 0)
-            self->per_address.erase(found);
+        co_await connection->finish(seat.state->options.linger);
     }
 
     void stop() noexcept
@@ -178,7 +256,31 @@ struct Server::State : std::enable_shared_from_this<State>
     std::list<std::shared_ptr<Door>> doors;
     std::unordered_set<std::shared_ptr<Connection>> connections;
     std::unordered_map<std::string, std::size_t> per_address;
+    std::chrono::steady_clock::time_point say_again;
+    std::size_t unsaid = 0;
 };
+
+std::size_t allow_many_connections() noexcept
+{
+#ifdef _WIN32
+    return 1'000'000; // no such limit
+#else
+    constexpr rlim_t enough = 65'536;
+    constexpr rlim_t of_macos = 10'240; // it refuses more, whatever it says
+    rlimit limit{};
+    if (::getrlimit(RLIMIT_NOFILE, &limit) != 0)
+        return 256;
+    for (auto const wanted : {std::min<rlim_t>(limit.rlim_max, enough), std::min<rlim_t>(limit.rlim_max, of_macos)})
+    {
+        if (limit.rlim_cur >= wanted)
+            break;
+        rlimit const more{wanted, limit.rlim_max};
+        if (::setrlimit(RLIMIT_NOFILE, &more) == 0)
+            limit.rlim_cur = wanted;
+    }
+    return static_cast<std::size_t>(std::min<rlim_t>(limit.rlim_cur, 1'000'000));
+#endif
+}
 
 Server::Server(asio::any_io_executor executor, Session session, ServerOptions options)
     : m_state(std::make_shared<State>(std::move(executor), std::move(session), std::move(options)))

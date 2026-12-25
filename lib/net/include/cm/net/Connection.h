@@ -19,6 +19,8 @@
 //
 // Sending: from any thread. What is sent while a write goes on leaves with the next one, all together. A peer that does not
 // take what it is sent is closed (Options::max_waiting, Options::stuck): it holds neither the memory nor the program.
+//
+// Its io_context lives longer than it does, wherever the program keeps it: declared before, destroyed after.
 #pragma once
 
 #include <cm/bytes/Expected.h>
@@ -51,9 +53,9 @@ using Bytes = std::span<std::uint8_t const>;
 // Why there is nothing more to read.
 enum class End : std::uint8_t
 {
-    peer,     // it left
+    peer,     // it left; what it is sent may still arrive
     ours,     // close(), or the server stops
-    timeout,  // expires_after(): the connection is still open, an answer may be sent
+    timeout,  // expires_after(), or the read was cancelled: the connection is still open, an answer may be sent
     too_long, // a message longer than Options::max_message
     too_slow, // the peer does not take what it is sent
     error,    // the network
@@ -65,6 +67,8 @@ struct Options
 {
     std::size_t max_message = std::size_t{64} << 10U; // the longest read() or read_line()
     std::size_t max_waiting = std::size_t{4} << 20U;  // bytes that wait to be sent
+    // Of the system, which adds its own for each connection. A larger one hides a slow peer: it is seen as stuck.
+    int send_buffer = 128 << 10;
     std::chrono::milliseconds stuck{30'000};          // without the peer taking any byte of a write
 };
 
@@ -120,7 +124,15 @@ public:
                 return false;
             auto const at = m_waiting.size();
             m_waiting.resize(at + size);
-            fill(std::span{m_waiting}.subspan(at));
+            try
+            {
+                fill(std::span{m_waiting}.subspan(at));
+            }
+            catch (...)
+            {
+                m_waiting.resize(at); // as if nothing was sent
+                throw;
+            }
             if (std::exchange(m_sending, true))
                 return true;
         }
@@ -134,7 +146,10 @@ public:
 
     [[nodiscard]] bool is_open() const noexcept { return m_end == open; }
     // At once, from any thread: what was not sent is lost.
-    void close() noexcept { close(End::ours); }
+    void close() noexcept;
+    // From any thread: the reads end now with End::ours, so does the session, and what was sent before leaves. For a last word:
+    // "you are banned".
+    void close_after_sending() noexcept;
     // Once all is sent and the peer has left, or after `linger`: an answer closed at once may be lost on its way. What the peer
     // still says is not read. On the executor; Server does it at the end of each session.
     [[nodiscard]] boost::asio::awaitable<void> finish(Clock::duration linger);
@@ -142,10 +157,11 @@ public:
 private:
     static constexpr std::uint8_t open = 0xFF;
 
-    void close(End why) noexcept;
-    void shut(End why) noexcept; // on the executor
-    [[nodiscard]] End why() const noexcept { return is_open() ? End::error : static_cast<End>(m_end.load()); }
-    [[nodiscard]] Result<void> fill(std::size_t wanted); // the buffer has more, until there are `wanted`
+    void shut_soon(End why) noexcept;
+    bool condemn(End why) noexcept; // from now on, nothing is given nor taken; holding m_mutex
+    void shut(End why) noexcept;    // on the executor
+    [[nodiscard]] std::optional<End> over() const noexcept; // nothing more is given to who reads
+    [[nodiscard]] Result<void> fill(std::size_t wanted); // the buffer has `wanted` bytes to read
     [[nodiscard]] std::size_t ready() const noexcept { return m_filled - m_read; }
     [[nodiscard]] Bytes consume(std::size_t size) noexcept;
     [[nodiscard]] bool has_room(std::size_t size) noexcept; // holding m_mutex
@@ -159,13 +175,17 @@ private:
     Options const m_options;
     std::string m_address;
     std::uint16_t m_port = 0;
-    std::atomic<std::uint8_t> m_end = open; // an End once closed
+    std::atomic<std::uint8_t> m_end = open; // an End once closed, or about to be
+    std::atomic<bool> m_leaving = false;    // close_after_sending()
 
     // Of the executor.
     std::vector<std::uint8_t> m_input;
     std::size_t m_read = 0;   // of m_input, given
     std::size_t m_filled = 0; // of m_input, received
     bool m_reading = false;
+    bool m_peer_left = false; // it sends no more
+    bool m_finishing = false; // finish() reads, and not the session
+    bool m_shut = false;      // the socket is closed
     boost::asio::cancellation_signal m_stop_reading;
     std::vector<std::uint8_t> m_writing;
     std::size_t m_written = 0; // of m_writing
@@ -178,6 +198,7 @@ private:
 
     mutable std::mutex m_mutex;
     std::vector<std::uint8_t> m_waiting;
+    std::size_t m_flying = 0; // bytes of m_writing
     bool m_sending = false; // a write goes on, or is about to
 };
 

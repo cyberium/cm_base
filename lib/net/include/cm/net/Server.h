@@ -24,11 +24,16 @@ struct ServerOptions
 {
     Options connection = {};
     std::size_t max_connections = 10'000;
-    std::size_t max_per_address = 0; // 0: no limit
+    std::size_t max_per_address = 0; // 0: no limit. For who faces the Internet: one machine must not take all the places
     std::chrono::milliseconds linger{3'000}; // see Connection::finish()
-    // What the administrator should know: clients refused, a session that threw. Any thread of the executor.
+    // What the administrator should know: clients refused (a line in 10 seconds at most), a session that threw. Any thread of
+    // the executor.
     std::function<void(std::string_view)> problem = {};
 };
+
+// Asks the system for as many open files as it allows: each connection is one, and the usual limit is 1024. How many there
+// may be. At the start of a server.
+std::size_t allow_many_connections() noexcept;
 
 class Server
 {
