@@ -6,6 +6,8 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
+#include <memory>
+
 #include <cstring>
 #include <exception>
 
@@ -35,16 +37,18 @@ cm::expected<detail::X509Ptr, Error> make_certificate(EVP_PKEY* key)
         bits = (bits << 8) | b;
     auto const serial_number = static_cast<std::int64_t>(bits >> 1); // positive
 
-    X509_NAME* name = X509_get_subject_name(certificate.get());
+    // A name of our own: from OpenSSL 4 on, that of a certificate cannot be changed in place.
+    std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> const name{X509_NAME_new(), &X509_NAME_free};
     static constexpr char common_name[] = "cm_link";
     bool const ok =
-        X509_set_version(certificate.get(), 2) == 1 &&
+        name != nullptr && X509_set_version(certificate.get(), 2) == 1 &&
         ASN1_INTEGER_set_int64(X509_get_serialNumber(certificate.get()), serial_number) == 1 &&
         X509_gmtime_adj(X509_getm_notBefore(certificate.get()), -86'400) != nullptr &&
         X509_time_adj_ex(X509_getm_notAfter(certificate.get()), 365 * 30, 0, nullptr) != nullptr &&
-        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(common_name), -1,
+        X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(common_name), -1,
                                    -1, 0) == 1 &&
-        X509_set_issuer_name(certificate.get(), name) == 1 && X509_set_pubkey(certificate.get(), key) == 1 &&
+        X509_set_subject_name(certificate.get(), name.get()) == 1 &&
+        X509_set_issuer_name(certificate.get(), name.get()) == 1 && X509_set_pubkey(certificate.get(), key) == 1 &&
         X509_sign(certificate.get(), key, nullptr) > 0; // Ed25519 signs without a separate digest
     if (!ok)
         return cm::unexpected(detail::openssl_error("making the self-signed certificate"));
