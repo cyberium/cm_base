@@ -597,9 +597,12 @@ BOOST_AUTO_TEST_CASE(a_stuck_terminal_with_a_console)
                 return 9;
             for (int i = 0; i < 50'000; ++i)
                 log.write(Level::info, "a line that nobody reads");
+            std::this_thread::sleep_for(500ms);
         }
         return ::write(back[1], "x", 1) == 1 ? 3 : 8;
     }};
+    std::this_thread::sleep_for(200ms);
+    terminal.type(std::string(500, 'k')); // nor the keys that wait
     pollfd entry{back[0], POLLIN, 0};
     BOOST_TEST(::poll(&entry, 1, 20'000) == 1);
     BOOST_TEST((std::chrono::steady_clock::now() - begin < 10s));

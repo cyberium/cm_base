@@ -527,7 +527,11 @@ void Prompt::read_keys()
         if (size <= 0)
             break; // the terminal is gone: the program goes on without it
         for (auto const& key : reader.feed({bytes.data(), static_cast<std::size_t>(size)}))
+        {
+            if (m_stopping) // a terminal that takes nothing makes each key slow
+                break;
             take(key);
+        }
     }
     redraw(true);
 }
