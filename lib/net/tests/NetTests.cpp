@@ -30,15 +30,6 @@ using asio::ip::tcp;
 using Client = std::shared_ptr<Connection>;
 using boost::system::error_code;
 
-// Asio counts the users of an executor with a fence, which the thread sanitizer does not know.
-#ifdef __SANITIZE_THREAD__
-extern "C" char const* __tsan_default_suppressions();
-extern "C" char const* __tsan_default_suppressions()
-{
-    return "race:shared_target_executor\n";
-}
-#endif
-
 namespace
 {
 

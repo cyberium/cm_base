@@ -12,6 +12,15 @@
 #include <algorithm>
 #include <cstring>
 
+// Only for the thread sanitizer: Asio counts the users of an executor with a fence, which it does not know.
+#ifdef __SANITIZE_THREAD__
+extern "C" char const* __tsan_default_suppressions();
+extern "C" char const* __tsan_default_suppressions()
+{
+    return "race:shared_target_executor\n";
+}
+#endif
+
 namespace cm::net
 {
 
