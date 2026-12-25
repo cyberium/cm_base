@@ -74,6 +74,13 @@ bool Prompt::ask(std::string_view question, std::function<void(std::optional<std
     return true;
 }
 
+// The terminal is gone: who waits for an answer has it.
+void Prompt::give_up()
+{
+    if (m_question && !m_stopping)
+        take_secret({Key::cancel});
+}
+
 void Prompt::take_secret(KeyPress const& key)
 {
     std::optional<std::string> secret;
@@ -230,25 +237,35 @@ struct Prompt::System
     }
 };
 
-Prompt::Prompt(ConsoleOptions options) : m_options(std::move(options)), m_editor(m_options.prompt), m_system(std::make_unique<System>()) {}
+Prompt::Prompt(ConsoleOptions options, std::optional<Question> question)
+    : m_options(std::move(options)), m_editor(m_options.prompt), m_question(std::move(question)), m_system(std::make_unique<System>())
+{
+}
 
-std::shared_ptr<Prompt> Prompt::open(ConsoleOptions options)
+std::shared_ptr<Prompt> Prompt::open(ConsoleOptions options, std::optional<Question> question)
 {
     auto const input = ::GetStdHandle(STD_INPUT_HANDLE);
-    auto const output = ::GetStdHandle(STD_OUTPUT_HANDLE);
+    auto output = ::GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD mode = 0;
     DWORD shown = 0;
+    if (question)
+    {
+        if (!::GetConsoleMode(output, &shown))
+            output = ::GetStdHandle(STD_ERROR_HANDLE);
+        if (::GetConsoleMode(output, &shown)) // no screen of a log asked for it
+            ::SetConsoleMode(output, shown | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
     // The screen of the log asked for that mode: Windows 10 has it.
     if (g_open || !::GetConsoleMode(input, &mode) || !::GetConsoleMode(output, &shown) || (shown & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0)
         return nullptr;
-    std::shared_ptr<Prompt> prompt{new Prompt{std::move(options)}};
+    std::shared_ptr<Prompt> prompt{new Prompt{std::move(options), std::move(question)}};
     auto& system = *prompt->m_system;
     system.input = input;
     system.output = output;
     system.wake = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_input = input;
     g_mode = mode;
-    if (system.wake == nullptr || !System::set_mode(false))
+    if (system.wake == nullptr || !System::set_mode(prompt->m_question.has_value()))
         return nullptr;
     g_open = true;
     static_cast<void>(std::atexit(&restore_terminal));
@@ -366,6 +383,7 @@ void Prompt::read_keys()
                 take(key);
         }
     }
+    give_up();
 }
 
 #else
@@ -427,21 +445,25 @@ struct Prompt::System
     }
 };
 
-Prompt::Prompt(ConsoleOptions options) : m_options(std::move(options)), m_editor(m_options.prompt), m_system(std::make_unique<System>()) {}
+Prompt::Prompt(ConsoleOptions options, std::optional<Question> question)
+    : m_options(std::move(options)), m_editor(m_options.prompt), m_question(std::move(question)), m_system(std::make_unique<System>())
+{
+}
 
-std::shared_ptr<Prompt> Prompt::open(ConsoleOptions options)
+std::shared_ptr<Prompt> Prompt::open(ConsoleOptions options, std::optional<Question> question)
 {
     std::array<char, 256> name{};
     // NOLINTNEXTLINE(concurrency-mt-unsafe): read when the console is opened
     auto const* const kind = std::getenv("TERM");
-    if (g_open || ::isatty(STDIN_FILENO) == 0 || ::isatty(STDOUT_FILENO) == 0 || !in_foreground() || kind == nullptr ||
-        *kind == '\0' || std::string_view{kind} == "dumb" || ::ttyname_r(STDOUT_FILENO, name.data(), name.size()) != 0 ||
+    int const screen = question && ::isatty(STDOUT_FILENO) == 0 ? STDERR_FILENO : STDOUT_FILENO;
+    if (g_open || ::isatty(STDIN_FILENO) == 0 || ::isatty(screen) == 0 || !in_foreground() || kind == nullptr ||
+        *kind == '\0' || std::string_view{kind} == "dumb" || ::ttyname_r(screen, name.data(), name.size()) != 0 ||
         ::tcgetattr(STDIN_FILENO, &g_mode) != 0)
         return nullptr;
-    std::shared_ptr<Prompt> prompt{new Prompt{std::move(options)}};
+    std::shared_ptr<Prompt> prompt{new Prompt{std::move(options), std::move(question)}};
     auto& system = *prompt->m_system;
     system.output = ::open(name.data(), O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-    if (system.output < 0 || ::pipe(system.wake.data()) != 0 || !System::set_mode(false))
+    if (system.output < 0 || ::pipe(system.wake.data()) != 0 || !System::set_mode(prompt->m_question.has_value()))
         return nullptr;
     g_open = true;
     static_cast<void>(std::atexit(&restore_terminal));
@@ -534,6 +556,7 @@ void Prompt::read_keys()
         }
     }
     redraw(true);
+    give_up();
 }
 
 #endif

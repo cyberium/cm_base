@@ -148,6 +148,12 @@ struct ConsoleOptions
 // from another answer: false anywhere else. A console that closes forgets its question.
 bool ask_secret(std::string_view question, std::function<void(std::optional<std::string> const& secret)> answer);
 
+// The same for a command, which has no Log nor console: asks in the terminal, and waits for the answer. Nothing when the user
+// gave up, or without a terminal to type in.
+[[nodiscard]] std::optional<std::string> read_secret(std::string_view question);
+// Whether what the program reads is typed, and not a file or a pipe.
+[[nodiscard]] bool input_is_typed() noexcept;
+
 namespace detail
 {
 struct ChannelData;

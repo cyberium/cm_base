@@ -566,6 +566,37 @@ BOOST_AUTO_TEST_CASE(a_password_does_not_show)
     BOOST_TEST(other.end() == -SIGINT);
 }
 
+BOOST_AUTO_TEST_CASE(a_password_for_a_command)
+{
+    for (auto const& [keys, code] : {std::pair{"Hidden\r", 3}, {"other\r", 4}, {"Hid\x03", 5}, {"\x04", 5}})
+    {
+        Terminal terminal{[] {
+            auto const secret = read_secret("password: ");
+            return !input_is_typed() ? 6 : !secret ? 5 : *secret == "Hidden" ? 3 : 4;
+        }};
+        terminal.wait_last("password: ");
+        terminal.type(keys);
+        BOOST_TEST(terminal.end() == code, keys);
+        BOOST_TEST(terminal.as_before());
+        for (auto const& row : terminal.screen.rows())
+            BOOST_TEST(row.find("Hid") == std::string::npos, row);
+    }
+    // Nobody to ask: it says so at once.
+    Terminal piped{[] {
+        ::dup2(::open("/dev/null", O_RDONLY), 0);
+        return input_is_typed() || read_secret("password: ") ? 1 : 2;
+    }};
+    BOOST_TEST(piped.end() == 2);
+    // What the program writes goes to a file: the question is still seen.
+    Terminal written{[] {
+        ::dup2(::open("/dev/null", O_WRONLY), 1);
+        return read_secret("password: ") == "yes" ? 3 : 4;
+    }};
+    written.wait_last("password: ");
+    written.type("yes\r");
+    BOOST_TEST(written.end() == 3);
+}
+
 BOOST_AUTO_TEST_CASE(no_console_on_a_dumb_terminal)
 {
     Terminal terminal{[] { return serve([](Log&) {}); }, "dumb"};

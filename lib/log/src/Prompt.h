@@ -24,7 +24,13 @@ class Prompt
 {
 public:
     // Nothing when there is no terminal to type in: a service, a pipe, a job in the background.
-    [[nodiscard]] static std::shared_ptr<Prompt> open(ConsoleOptions options);
+    // With a `question`, for a command: it is asked at once, on the screen of the errors when the other one is not a terminal.
+    struct Question
+    {
+        LineEditor editor;
+        std::function<void(std::optional<std::string> const&)> answer;
+    };
+    [[nodiscard]] static std::shared_ptr<Prompt> open(ConsoleOptions options, std::optional<Question> question = std::nullopt);
     ~Prompt();
     Prompt(Prompt const&) = delete;
     Prompt& operator=(Prompt const&) = delete;
@@ -44,7 +50,8 @@ public:
 
 private:
     struct System;
-    explicit Prompt(ConsoleOptions options);
+    Prompt(ConsoleOptions options, std::optional<Question> question);
+    void give_up();
     void read_keys(); // the thread
     void take(KeyPress const& key);
     void take_secret(KeyPress const& key);
@@ -56,11 +63,6 @@ private:
     [[nodiscard]] std::size_t columns() const noexcept;
 
     ConsoleOptions const m_options;
-    struct Question
-    {
-        LineEditor editor;
-        std::function<void(std::optional<std::string> const&)> answer;
-    };
     // Changed by the thread of the keys, holding the terminal.
     LineEditor m_editor;
     std::optional<Question> m_question;

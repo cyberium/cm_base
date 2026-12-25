@@ -10,6 +10,7 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <future>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -21,6 +22,7 @@
 #include <windows.h>
 #else
 #include <ctime>
+#include <unistd.h>
 #endif
 
 namespace cm::log
@@ -307,6 +309,34 @@ bool ask_secret(std::string_view question, std::function<void(std::optional<std:
 {
     auto* const prompt = detail::Prompt::of_this_thread();
     return prompt != nullptr && prompt->ask(question, std::move(answer));
+}
+
+std::optional<std::string> read_secret(std::string_view question)
+{
+    std::promise<std::optional<std::string>> given;
+    bool answered = false; // of the prompt's thread
+    detail::Prompt::Question asked{detail::LineEditor{question, true}, [&](std::optional<std::string> const& secret) {
+                                       if (!std::exchange(answered, true))
+                                           given.set_value(secret);
+                                   }};
+    ConsoleOptions options;
+    options.prompt.clear();
+    auto const prompt = detail::Prompt::open(std::move(options), std::move(asked));
+    if (!prompt)
+        return std::nullopt;
+    auto secret = given.get_future().get();
+    prompt->close();
+    return secret;
+}
+
+bool input_is_typed() noexcept
+{
+#ifdef _WIN32
+    DWORD mode = 0;
+    return ::GetConsoleMode(::GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
+#else
+    return ::isatty(STDIN_FILENO) != 0;
+#endif
 }
 
 void Log::close_console() noexcept
