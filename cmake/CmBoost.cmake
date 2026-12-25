@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-# cm::boost: the headers of Boost, 1.83 or newer. That of the project that takes cm_base, else that of the system (or of
-# Boost_ROOT), else downloaded. CMAKE_DISABLE_FIND_PACKAGE_Boost=ON: always downloaded.
+# cm::boost: the headers of Boost, 1.83 or newer. That of the project that takes cm_base (CM_BOOST_TARGET), else that of the
+# system (or of Boost_ROOT), else downloaded. CMAKE_DISABLE_FIND_PACKAGE_Boost=ON: always downloaded.
 include_guard(GLOBAL)
 
 add_library(cm_boost INTERFACE)
@@ -9,6 +9,13 @@ target_compile_definitions(cm_boost INTERFACE BOOST_ALL_NO_LIB) # Visual Studio:
 if(WIN32)
     # Asio and Boost.Test include windows.h: Windows 10, without the macros min and max nor the old winsock.h
     target_compile_definitions(cm_boost INTERFACE _WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
+# A target of the project that takes cm_base, which has the headers and what they need: the same Boost for all.
+set(CM_BOOST_TARGET "" CACHE STRING "The target of the Boost to use, instead of looking for one")
+if(CM_BOOST_TARGET)
+    target_link_libraries(cm_boost INTERFACE ${CM_BOOST_TARGET})
+    return()
 endif()
 
 if(NOT TARGET Boost::headers)
