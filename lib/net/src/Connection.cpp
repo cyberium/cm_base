@@ -32,6 +32,8 @@ namespace
 
 constexpr std::size_t first_buffer = 4096;
 constexpr std::size_t kept_buffer = std::size_t{64} << 10U; // a larger one is given back once it is sent
+// Windows takes any size at once, for a peer that reads nothing too: by pieces, a stuck one is seen.
+constexpr std::size_t one_write = std::size_t{64} << 10U;
 constexpr auto quiet = asio::as_tuple(asio::use_awaitable); // errors as values
 
 } // namespace
@@ -67,11 +69,9 @@ Connection::Connection(Socket socket, Options const& options)
         return;
     m_socket.set_option(asio::ip::tcp::no_delay(true), error); // the writes are grouped here
     m_socket.set_option(asio::socket_base::keep_alive(true), error);
-    asio::ip::tcp::endpoint endpoint;
-    if (peer.size() > endpoint.capacity())
-        return;
-    std::memcpy(endpoint.data(), peer.data(), peer.size());
-    endpoint.resize(peer.size());
+    // Not peer.size(): after an accept, on Windows, Asio gives the size of its buffer.
+    asio::ip::tcp::endpoint endpoint{family == asio::ip::tcp::v4().family() ? asio::ip::tcp::v4() : asio::ip::tcp::v6(), 0};
+    std::memcpy(endpoint.data(), peer.data(), endpoint.size());
     auto address = endpoint.address();
     if (address.is_v6() && address.to_v6().is_v4_mapped())
         address = asio::ip::make_address_v4(asio::ip::v4_mapped, address.to_v6());
@@ -258,7 +258,7 @@ void Connection::write_next()
     }
     m_write_limit = Clock::now() + m_options.stuck;
     watch(m_write_limit);
-    m_socket.async_write_some(asio::buffer(m_writing.data() + m_written, m_writing.size() - m_written),
+    m_socket.async_write_some(asio::buffer(m_writing.data() + m_written, std::min(m_writing.size() - m_written, one_write)),
         [self = shared_from_this()](error_code const& error, std::size_t size) { self->on_written(error, size); });
 }
 

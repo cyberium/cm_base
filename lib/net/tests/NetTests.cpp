@@ -2,6 +2,7 @@
 #define BOOST_TEST_MODULE cm_net
 #include <boost/test/included/unit_test.hpp>
 
+#include <cm/net/LocalUser.h>
 #include <cm/net/Server.h>
 #include <cm/test/TempDir.h>
 
@@ -385,6 +386,8 @@ BOOST_AUTO_TEST_CASE(a_local_socket)
     auto const path = (dir / "s").string();
     Place place{[](Client client) -> asio::awaitable<void> {
         CHECK(client->address().empty());
+        CHECK(is_same_user(*client));
+        CHECK(!user_name().empty());
         if (auto const line = co_await client->read_line())
             client->send(bytes(*line));
     }};
