@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include <boost/test/unit_test.hpp>
 
+#include <cm/test/TempDir.h>
+
+#include <cm/link/PrivateFiles.h>
 #include <cm/link/Authority.h>
 #include <cm/link/Invitation.h>
 #include <cm/link/Keys.h>
@@ -229,6 +232,27 @@ BOOST_AUTO_TEST_CASE(memory_authority_pins_on_enrolment)
     BOOST_TEST(found->id == peer->id);
     BOOST_TEST(authority.revoke(*key));
     BOOST_TEST(!authority.find(*key).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(files_for_their_owner)
+{
+    cm::test::TempDir const place{"cm_link_files"};
+    auto const dir = place / "a" ;
+    BOOST_REQUIRE(files::make_private_dir(dir / "b").has_value());
+    BOOST_TEST(files::make_private_dir(dir / "b").has_value()); // already there
+    BOOST_TEST(!files::open_to_others(dir / "b"));
+    auto const file = dir / "b" / "secret";
+    for (std::string const text : {"one\n", "another, longer\n", ""})
+    {
+        BOOST_REQUIRE(files::write_private(file, text).has_value());
+        BOOST_TEST(!files::open_to_others(file));
+        auto const back = files::read(file, 100);
+        BOOST_REQUIRE(back.has_value());
+        BOOST_TEST(*back == text);
+    }
+    BOOST_TEST(std::distance(std::filesystem::directory_iterator{dir / "b"}, {}) == 1); // no temporary file left
+    BOOST_TEST(files::make_private(file));
+    BOOST_TEST(!files::write_private(dir / "nowhere" / "secret", "x").has_value());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

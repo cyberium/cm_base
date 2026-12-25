@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: MIT
 #include <cm/link/PrivateFiles.h>
 
+#include <array>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <memory>
 #include <system_error>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <aclapi.h>
+#include <sddl.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -22,7 +32,7 @@ namespace
 
 std::string system_error(std::string_view what, std::filesystem::path const& path, int error)
 {
-    return std::format("{} {}: {}", what, path.string(), std::generic_category().message(error));
+    return std::format("{} {}: {}", what, path.string(), std::system_category().message(error));
 }
 
 } // namespace
@@ -98,39 +108,127 @@ cm::expected<void, std::string> make_private_dir(std::filesystem::path const& di
 
 #else
 
+namespace
+{
+
+std::string windows_error(std::string_view what, std::filesystem::path const& path)
+{
+    return system_error(what, path, static_cast<int>(::GetLastError()));
+}
+
+struct Freed
+{
+    void operator()(void* memory) const noexcept { ::LocalFree(memory); }
+};
+template <class T>
+using Local = std::unique_ptr<T, Freed>;
+
+// The user of this program, as text; empty when the system does not say.
+std::wstring user_sid()
+{
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+        return {};
+    std::array<unsigned char, 256> buffer{};
+    DWORD size = 0;
+    wchar_t* text = nullptr;
+    bool const known = ::GetTokenInformation(token, TokenUser, buffer.data(), static_cast<DWORD>(buffer.size()), &size) != 0 &&
+                       ::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER const*>(buffer.data())->User.Sid, &text) != 0;
+    ::CloseHandle(token);
+    Local<wchar_t> const owned{text};
+    return known ? std::wstring{text} : std::wstring{};
+}
+
+// This user, the system and the administrators, nobody else; what is made in such a folder is the same.
+Local<void> owner_only()
+{
+    auto const user = user_sid();
+    PSECURITY_DESCRIPTOR out = nullptr;
+    if (!user.empty())
+        ::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            (L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + user + L")").c_str(), SDDL_REVISION_1, &out, nullptr);
+    return Local<void>{out};
+}
+
+} // namespace
+
 cm::expected<void, std::string> write_private(std::filesystem::path const& path, std::string_view content)
 {
     auto temporary = path;
-    temporary += ".tmp";
+    temporary += std::format(".tmp{}", ::GetCurrentProcessId());
+    ::DeleteFileW(temporary.c_str()); // left by a crash
+    auto const rights = owner_only();
+    SECURITY_ATTRIBUTES attributes{sizeof attributes, rights.get(), FALSE};
+    if (!rights)
+        return cm::unexpected(windows_error("cannot protect", temporary));
+    HANDLE const file = ::CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return cm::unexpected(windows_error("cannot create", temporary));
+    DWORD written = 0;
+    bool const whole = ::WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr) != 0 &&
+                       written == content.size() && ::FlushFileBuffers(file) != 0;
+    auto const wrong = whole ? std::string{} : windows_error("cannot write", temporary);
+    ::CloseHandle(file);
+    if (!whole || !::MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
     {
-        std::ofstream out{temporary, std::ios::binary | std::ios::trunc};
-        out.write(content.data(), static_cast<std::streamsize>(content.size()));
-        if (!out)
-            return cm::unexpected(std::format("cannot write {}", temporary.string()));
+        auto const why = whole ? windows_error("cannot rename to", path) : wrong;
+        ::DeleteFileW(temporary.c_str());
+        return cm::unexpected(why);
     }
-    std::error_code ec;
-    std::filesystem::rename(temporary, path, ec);
-    if (ec)
-        return cm::unexpected(std::format("cannot rename to {}: {}", path.string(), ec.message()));
     return {};
 }
 
-bool open_to_others(std::filesystem::path const&)
+bool open_to_others(std::filesystem::path const& path)
 {
+    PACL list = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (::GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &list, nullptr, &descriptor) != ERROR_SUCCESS)
+        return false; // it does not exist
+    Local<void> const owned{descriptor};
+    if (list == nullptr)
+        return true; // everybody
+    auto const user = user_sid();
+    for (DWORD i = 0; i < list->AceCount; ++i)
+    {
+        void* entry = nullptr;
+        if (!::GetAce(list, i, &entry) || static_cast<ACE_HEADER const*>(entry)->AceType != ACCESS_ALLOWED_ACE_TYPE)
+            continue;
+        PSID const who = &static_cast<ACCESS_ALLOWED_ACE*>(entry)->SidStart;
+        wchar_t* text = nullptr;
+        ::ConvertSidToStringSidW(who, &text);
+        Local<wchar_t> const owned_text{text};
+        if (!::IsWellKnownSid(who, WinLocalSystemSid) && !::IsWellKnownSid(who, WinBuiltinAdministratorsSid) &&
+            !::IsWellKnownSid(who, WinCreatorOwnerSid) && (text == nullptr || user != text))
+            return true;
+    }
     return false;
 }
 
-bool make_private(std::filesystem::path const&)
+bool make_private(std::filesystem::path const& path)
 {
-    return true;
+    auto const rights = owner_only();
+    BOOL present = FALSE;
+    BOOL by_default = FALSE;
+    PACL list = nullptr;
+    return rights && ::GetSecurityDescriptorDacl(rights.get(), &present, &list, &by_default) != 0 &&
+           ::SetNamedSecurityInfoW(const_cast<wchar_t*>(path.c_str()), SE_FILE_OBJECT,
+               DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, list, nullptr) == ERROR_SUCCESS;
 }
 
 cm::expected<void, std::string> make_private_dir(std::filesystem::path const& dir)
 {
     std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec)
-        return cm::unexpected(std::format("cannot create {}: {}", dir.string(), ec.message()));
+    if (std::filesystem::is_directory(dir, ec))
+        return {};
+    if (dir.has_parent_path() && dir.parent_path() != dir)
+    {
+        if (auto const parent = make_private_dir(dir.parent_path()); !parent)
+            return parent;
+    }
+    auto const rights = owner_only();
+    SECURITY_ATTRIBUTES attributes{sizeof attributes, rights.get(), FALSE};
+    if (!rights || (!::CreateDirectoryW(dir.c_str(), &attributes) && ::GetLastError() != ERROR_ALREADY_EXISTS))
+        return cm::unexpected(windows_error("cannot create", dir));
     return {};
 }
 
@@ -154,6 +252,10 @@ cm::expected<std::string, std::string> read(std::filesystem::path const& path, s
 
 std::filesystem::path local_invitation_path()
 {
+#ifdef _WIN32
+    if (auto const* local = std::getenv("LOCALAPPDATA"); local != nullptr && *local != '\0')
+        return std::filesystem::path{local} / "cmangos" / "game-server-invitation";
+#endif
     // NOLINTNEXTLINE(concurrency-mt-unsafe): read once, before any thread could change the environment
     if (auto const* state = std::getenv("XDG_STATE_HOME"); state != nullptr && *state == '/')
         return std::filesystem::path{state} / "cmangos" / "game-server-invitation";
