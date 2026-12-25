@@ -16,15 +16,6 @@
 #include <system_error>
 #include <thread>
 
-#ifdef _WIN32
-#include <fstream>
-#else
-#include <cerrno>
-#include <cstring>
-
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 namespace cm::store
 {
@@ -824,27 +815,6 @@ std::string Database::upsert_sql(Engine engine, std::string_view table, std::str
                                           : detail::concat("ON CONFLICT (", keys, ") DO UPDATE SET ", changes));
 }
 
-namespace
-{
-
-// An empty file that only its owner may read and write (POSIX); an error when it exists.
-cm::expected<void, std::string> create_private_file(std::filesystem::path const& path)
-{
-#ifdef _WIN32
-    std::ofstream out{path, std::ios::binary};
-    if (!out)
-        return cm::unexpected(detail::concat("cannot create ", path.string()));
-#else
-    int const fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0)
-        return cm::unexpected(detail::concat("cannot create ", path.string(), ": ", std::strerror(errno)));
-    ::close(fd);
-#endif
-    return {};
-}
-
-} // namespace
-
 cm::expected<void, Error> Database::backup_to(std::filesystem::path const& target)
 {
     if (m_remote)
@@ -853,17 +823,31 @@ cm::expected<void, Error> Database::backup_to(std::filesystem::path const& targe
     if (std::filesystem::exists(target, ec))
         return cm::unexpected(
             Error{ErrorKind::backup_failed, 0, detail::concat(target.string(), " already exists")});
-    // Made empty and private first: VACUUM INTO fills an empty file and keeps its permissions.
-    if (auto const made = create_private_file(target); !made)
-        return cm::unexpected(Error{ErrorKind::backup_failed, 0, made.error()});
-    auto const done = exec("VACUUM INTO ?1", target.string());
-    if (!done)
-    {
-        std::filesystem::remove(target, ec);
-        auto error = done.error();
-        error.kind = ErrorKind::backup_failed;
-        return cm::unexpected(std::move(error));
-    }
+    // Made in a folder that only its owner may enter, then put in its place, whole. (An empty private file for VACUUM INTO to
+    // fill would do, but the SQLite of macOS refuses it.)
+    auto folder = target;
+    folder += ".making";
+    std::filesystem::remove_all(folder, ec); // left by a crash
+    auto const failed = [&](std::string text) {
+        std::error_code ignored;
+        std::filesystem::remove_all(folder, ignored);
+        return cm::unexpected(Error{ErrorKind::backup_failed, 0, std::move(text)});
+    };
+    if (!std::filesystem::create_directory(folder, ec))
+        return failed(detail::concat("cannot create ", folder.string(), ": ", ec.message()));
+    using std::filesystem::perms;
+    std::filesystem::permissions(folder, perms::owner_all, ec);
+    if (ec)
+        return failed(detail::concat("cannot protect ", folder.string(), ": ", ec.message()));
+    auto const copy = folder / "copy.db";
+    if (auto const done = exec("VACUUM INTO ?1", copy.string()); !done)
+        return failed(done.error().message);
+    std::filesystem::permissions(copy, perms::owner_read | perms::owner_write, ec);
+    if (!ec)
+        std::filesystem::rename(copy, target, ec);
+    if (ec)
+        return failed(detail::concat("cannot make ", target.string(), ": ", ec.message()));
+    std::filesystem::remove_all(folder, ec);
     return {};
 }
 
