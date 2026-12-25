@@ -824,6 +824,8 @@ BOOST_AUTO_TEST_CASE(the_line_in_a_windows_console)
         BOOST_TEST(window.wait_last(L"password:"));
         window.press('C', L'\x03');
         BOOST_TEST(window.wait_last(L"mangos>"));
+        for (int i = 0; i < 400 && window.mode() != mode; ++i) // just after the line is drawn
+            std::this_thread::sleep_for(5ms);
         BOOST_TEST(window.mode() == mode);
         BOOST_TEST(log.flush());
         BOOST_TEST(window.has(L"given: abc"));
