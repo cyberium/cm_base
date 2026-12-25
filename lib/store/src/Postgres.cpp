@@ -24,6 +24,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <cstdlib>
 #include <chrono>
 #include <map>
 #include <optional>
@@ -323,9 +324,13 @@ public:
         if (is_null(column))
             return 0;
         auto const value = text(column);
+#ifdef __cpp_lib_to_chars
         double number = 0;
         std::from_chars(value.data(), value.data() + value.size(), number);
         return number;
+#else // macOS; libpq ends its texts with a zero
+        return std::strtod(value.data(), nullptr);
+#endif
     }
     [[nodiscard]] std::string_view text(int column) const noexcept override
     {
