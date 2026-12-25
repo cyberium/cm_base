@@ -10,7 +10,7 @@ project(cm_base
 # downloads, what it needs itself.
 option(CM_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 option(CM_FUZZ "Build the fuzzers (Clang)" OFF)
-set(CM_BASE_ALL_PARTS bytes crypto log paths store)
+set(CM_BASE_ALL_PARTS bytes crypto link log paths store)
 if(PROJECT_IS_TOP_LEVEL)
     set(CM_BASE_PARTS "${CM_BASE_ALL_PARTS}" CACHE STRING "Parts to build")
 else()
