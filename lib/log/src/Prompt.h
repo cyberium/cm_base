@@ -10,8 +10,10 @@
 #include <cm/log/Log.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -30,6 +32,10 @@ public:
     // The terminal is as before after this; the callbacks are not called any more. Not from a callback.
     void close() noexcept;
 
+    // See ask_secret(): the prompt whose callback runs on this thread, if any.
+    [[nodiscard]] static Prompt* of_this_thread() noexcept;
+    [[nodiscard]] bool ask(std::string_view question, std::function<void(std::optional<std::string> const&)> answer);
+
     // --- For who writes to the terminal, holding it ---
     // The keys go first: a log that never stops does not hold who types.
     [[nodiscard]] std::unique_lock<std::timed_mutex> hold(std::atomic<bool> const& given_up);
@@ -41,6 +47,8 @@ private:
     explicit Prompt(ConsoleOptions options);
     void read_keys(); // the thread
     void take(KeyPress const& key);
+    void take_secret(KeyPress const& key);
+    void set_mode() noexcept; // of the terminal: Ctrl-C is a key like the others during a question
     [[nodiscard]] std::unique_lock<std::timed_mutex> hold_for_keys();
     void write_above(std::string_view text); // holding it
     void write_raw(std::string_view text);
@@ -48,7 +56,14 @@ private:
     [[nodiscard]] std::size_t columns() const noexcept;
 
     ConsoleOptions const m_options;
-    LineEditor m_editor; // changed by the thread of the keys, holding the terminal
+    struct Question
+    {
+        LineEditor editor;
+        std::function<void(std::optional<std::string> const&)> answer;
+    };
+    // Changed by the thread of the keys, holding the terminal.
+    LineEditor m_editor;
+    std::optional<Question> m_question;
     std::timed_mutex m_mutex;
     std::atomic<bool> m_stopping = false;
     std::atomic<bool> m_keys_wait = false;

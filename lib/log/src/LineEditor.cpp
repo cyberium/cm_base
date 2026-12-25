@@ -189,6 +189,10 @@ void KeyReader::byte(unsigned char c, std::vector<KeyPress>& out)
     case 0x01: // Ctrl-A
         out.push_back({Key::home});
         break;
+    case 0x03:
+    case 0x04:
+        out.push_back({Key::cancel});
+        break;
     case 0x05: // Ctrl-E
         out.push_back({Key::end});
         break;
@@ -209,7 +213,7 @@ void KeyReader::byte(unsigned char c, std::vector<KeyPress>& out)
 
 // --- LineEditor -------------------------------------------------------------------------------------------------
 
-LineEditor::LineEditor(std::string_view prompt) : m_prompt(from_utf8(prompt)) {}
+LineEditor::LineEditor(std::string_view prompt, bool secret) : m_prompt(from_utf8(prompt)), m_secret(secret) {}
 
 std::string LineEditor::line() const
 {
@@ -294,6 +298,7 @@ void LineEditor::press(KeyPress const& key)
         break;
     case Key::enter:
     case Key::tab:
+    case Key::cancel:
         break;
     }
 }
@@ -301,7 +306,7 @@ void LineEditor::press(KeyPress const& key)
 std::string LineEditor::take()
 {
     auto out = line();
-    if (m_line.find_first_not_of(U' ') != std::u32string::npos && (m_history.empty() || m_history.back() != m_line))
+    if (!m_secret && m_line.find_first_not_of(U' ') != std::u32string::npos && (m_history.empty() || m_history.back() != m_line))
     {
         m_history.push_back(m_line);
         if (m_history.size() > max_history)
@@ -348,7 +353,8 @@ LineEditor::Row LineEditor::row(std::size_t columns) const
     auto const prompt_width = width_of(m_prompt);
     bool const with_prompt = prompt_width + 8 <= room;
     auto const space = room - (with_prompt ? prompt_width : 0);
-    std::u32string_view const all{m_line};
+    auto const stars = m_secret ? std::u32string(m_line.size(), U'*') : std::u32string{};
+    std::u32string_view const all{m_secret ? stars : m_line};
     std::size_t first = 0;
     // One column for the cursor itself when it is at the end.
     while (first < m_cursor && width_of(all.substr(first, m_cursor - first)) >= space)

@@ -143,6 +143,11 @@ struct ConsoleOptions
     std::function<std::vector<std::string>(std::string const& line)> complete = {};
 };
 
+// Asks for a password in place of the prompt: stars are shown, nothing goes to the history. `answer` gets it, or nothing when
+// the user gave up with Ctrl-C, which does not stop the program then; the console's thread. To be called from `command` or
+// from another answer: false anywhere else. A console that closes forgets its question.
+bool ask_secret(std::string_view question, std::function<void(std::optional<std::string> const& secret)> answer);
+
 namespace detail
 {
 struct ChannelData;

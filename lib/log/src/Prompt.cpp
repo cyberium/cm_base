@@ -51,8 +51,63 @@ std::unique_lock<std::timed_mutex> Prompt::hold_for_keys()
     return lock;
 }
 
+namespace
+{
+
+thread_local Prompt* t_prompt = nullptr;
+
+} // namespace
+
+Prompt* Prompt::of_this_thread() noexcept
+{
+    return t_prompt;
+}
+
+bool Prompt::ask(std::string_view question, std::function<void(std::optional<std::string> const&)> answer)
+{
+    auto const lock = hold_for_keys();
+    if (!lock || m_question)
+        return false;
+    m_question.emplace(Question{LineEditor{question, true}, std::move(answer)});
+    set_mode();
+    write_above({});
+    return true;
+}
+
+void Prompt::take_secret(KeyPress const& key)
+{
+    std::optional<std::string> secret;
+    std::function<void(std::optional<std::string> const&)> answer;
+    {
+        auto const lock = hold_for_keys();
+        if (!lock || key.key == Key::tab)
+            return;
+        if (key.key != Key::enter && key.key != Key::cancel)
+        {
+            m_question->editor.press(key);
+            write_above({});
+            return;
+        }
+        if (key.key == Key::enter)
+            secret = m_question->editor.take();
+        auto const shown = m_question->editor.prompt() + "\n";
+        answer = std::move(m_question->answer);
+        m_question.reset();
+        write_above(shown);
+    }
+    if (answer)
+        answer(secret);
+    // Not before: between two questions, Ctrl-C still leaves the question only.
+    if (!m_question)
+        set_mode();
+}
+
 void Prompt::take(KeyPress const& key)
 {
+    if (m_question)
+        return take_secret(key);
+    if (key.key == Key::cancel)
+        return;
     std::string line;
     std::vector<std::string> choices;
     if (key.key == Key::tab)
@@ -112,7 +167,7 @@ std::string Prompt::around(std::string_view text)
     out += text;
     if (m_away)
         return out;
-    auto const row = m_editor.row(columns());
+    auto const row = (m_question ? m_question->editor : m_editor).row(columns());
     out += row.text + "\r";
     if (row.cursor > 0)
         out += "\x1b[" + std::to_string(row.cursor) + "C";
@@ -160,6 +215,13 @@ struct Prompt::System
     wchar_t half = 0; // of a character in two pieces
     std::thread thread;
 
+    // Each key at once; Ctrl-C stays that of the program, and the mouse selects text as before.
+    static bool set_mode(bool asking) noexcept
+    {
+        constexpr DWORD by_line = ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | 0x0200U /* ENABLE_VIRTUAL_TERMINAL_INPUT */;
+        DWORD const mode = (g_mode & ~(by_line | ENABLE_PROCESSED_INPUT)) | ENABLE_WINDOW_INPUT;
+        return ::SetConsoleMode(g_input, mode | (asking ? 0U : ENABLE_PROCESSED_INPUT)) != 0;
+    }
     void write(std::string_view text) const
     {
         auto const wide = to_wide(text);
@@ -184,12 +246,10 @@ std::shared_ptr<Prompt> Prompt::open(ConsoleOptions options)
     system.input = input;
     system.output = output;
     system.wake = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    // Each key at once; Ctrl-C stays that of the program, and the mouse selects text as before.
-    constexpr DWORD by_line = ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | 0x0200U /* ENABLE_VIRTUAL_TERMINAL_INPUT */;
-    if (system.wake == nullptr || !::SetConsoleMode(input, (mode & ~by_line) | ENABLE_PROCESSED_INPUT | ENABLE_WINDOW_INPUT))
-        return nullptr;
     g_input = input;
     g_mode = mode;
+    if (system.wake == nullptr || !System::set_mode(false))
+        return nullptr;
     g_open = true;
     static_cast<void>(std::atexit(&restore_terminal));
     system.thread = std::thread{[self = prompt.get()] { self->read_keys(); }};
@@ -225,8 +285,14 @@ void Prompt::write_raw(std::string_view text)
     m_system->write(text);
 }
 
+void Prompt::set_mode() noexcept
+{
+    static_cast<void>(System::set_mode(m_question.has_value()));
+}
+
 void Prompt::read_keys()
 {
+    t_prompt = this;
     if (auto const lock = hold_for_keys(); lock)
         write_above({});
     std::array<HANDLE, 2> const handles{m_system->wake, m_system->input};
@@ -271,6 +337,8 @@ void Prompt::read_keys()
                     key.key = Key::enter;
                 else if (c == L'\t')
                     key.key = Key::tab;
+                else if (c == 0x03 || c == 0x04)
+                    key.key = Key::cancel;
                 else if (c == 0x15)
                     key.key = Key::erase_start;
                 else if (c == 0x0B)
@@ -330,11 +398,11 @@ struct Prompt::System
     std::array<int, 2> wake{-1, -1};
     std::thread thread;
 
-    // Each key at once. Ctrl-C, Ctrl-Z and Ctrl-S do what they did.
-    static bool set_mode() noexcept
+    // Each key at once. Ctrl-C, Ctrl-Z and Ctrl-S do what they did, but for the first two during a question.
+    static bool set_mode(bool asking) noexcept
     {
         termios mode = g_mode;
-        mode.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | IEXTEN);
+        mode.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | IEXTEN | (asking ? ISIG : 0));
         mode.c_cc[VMIN] = 1;
         mode.c_cc[VTIME] = 0;
         return ::tcsetattr(STDIN_FILENO, TCSANOW, &mode) == 0;
@@ -373,7 +441,7 @@ std::shared_ptr<Prompt> Prompt::open(ConsoleOptions options)
     std::shared_ptr<Prompt> prompt{new Prompt{std::move(options)}};
     auto& system = *prompt->m_system;
     system.output = ::open(name.data(), O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-    if (system.output < 0 || ::pipe(system.wake.data()) != 0 || !System::set_mode())
+    if (system.output < 0 || ::pipe(system.wake.data()) != 0 || !System::set_mode(false))
         return nullptr;
     g_open = true;
     static_cast<void>(std::atexit(&restore_terminal));
@@ -411,8 +479,14 @@ void Prompt::write_raw(std::string_view text)
     m_system->write(text);
 }
 
+void Prompt::set_mode() noexcept
+{
+    static_cast<void>(System::set_mode(m_question.has_value()));
+}
+
 void Prompt::read_keys()
 {
+    t_prompt = this;
     KeyReader reader;
     auto const redraw = [&](bool away) {
         if (auto const lock = hold_for_keys(); lock)
@@ -439,7 +513,7 @@ void Prompt::read_keys()
         }
         if (termios mode{}; front && ::tcgetattr(STDIN_FILENO, &mode) == 0 && (mode.c_lflag & ICANON) != 0)
         {
-            static_cast<void>(System::set_mode());
+            set_mode();
             redraw(false);
         }
         if (ready == 0)

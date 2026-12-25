@@ -28,6 +28,7 @@ enum class Key : std::uint8_t
     erase_word,  // Ctrl-W
     erase_start, // Ctrl-U: from the beginning
     erase_end,   // Ctrl-K: to the end
+    cancel,      // Ctrl-C when it stops nothing, Ctrl-D
 };
 
 struct KeyPress
@@ -53,9 +54,9 @@ private:
 class LineEditor
 {
 public:
-    explicit LineEditor(std::string_view prompt);
+    explicit LineEditor(std::string_view prompt, bool secret = false); // secret: stars, no history
 
-    // All keys but enter and tab.
+    // All keys but enter, tab and cancel.
     void press(KeyPress const& key);
     // The line, which goes to the history; an empty one begins.
     std::string take();
@@ -78,6 +79,7 @@ private:
     void go_to(std::size_t index);
 
     std::u32string const m_prompt;
+    bool const m_secret;
     std::u32string m_line;
     std::size_t m_cursor = 0;
     std::vector<std::u32string> m_history;

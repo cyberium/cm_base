@@ -303,6 +303,12 @@ bool Log::open_console(Output const& screen, ConsoleOptions options)
     return true;
 }
 
+bool ask_secret(std::string_view question, std::function<void(std::optional<std::string> const& secret)> answer)
+{
+    auto* const prompt = detail::Prompt::of_this_thread();
+    return prompt != nullptr && prompt->ask(question, std::move(answer));
+}
+
 void Log::close_console() noexcept
 {
     auto const prompt = std::exchange(m_state->prompt, nullptr);

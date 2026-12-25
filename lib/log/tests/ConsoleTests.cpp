@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -147,6 +148,20 @@ BOOST_AUTO_TEST_CASE(completion)
     BOOST_TEST(editor.complete({}).empty());
 }
 
+BOOST_AUTO_TEST_CASE(a_secret_shows_stars)
+{
+    LineEditor editor{"password: ", true};
+    type(editor, "p\xc3\xa9" "ss\x1b[D");
+    BOOST_TEST(editor.row(80).text == "password: ****");
+    BOOST_TEST(editor.row(80).cursor == 13u);
+    BOOST_TEST(editor.take() == "p\xc3\xa9" "ss");
+    type(editor, "\x1b[A"); // no history
+    BOOST_TEST(editor.line().empty());
+    KeyReader reader;
+    BOOST_REQUIRE(reader.feed("\x03").size() == 1u);
+    BOOST_TEST((reader.feed("\x03")[0].key == Key::cancel));
+}
+
 BOOST_AUTO_TEST_CASE(a_row_never_wraps)
 {
     LineEditor editor{"mangos>"};
@@ -174,6 +189,7 @@ BOOST_AUTO_TEST_CASE(no_terminal_no_console)
     auto const file = log.add_function({.call = [](Level, std::string_view) {}});
     BOOST_TEST(!log.open_console(Output{}, {}));
     log.close_console();
+    BOOST_TEST(!ask_secret("password: ", [](std::optional<std::string> const&) {})); // no console's callback
     std::string seen;
     auto const output = log.add_function({.pattern = "[%v]", .call = [&](Level, std::string_view line) { seen += line; }});
     log.print(output, "to it alone\n");
@@ -378,6 +394,14 @@ int serve(F meanwhile)
                                           std::raise(SIGSEGV);
                                       else if (line == "exit")
                                           std::exit(5);
+                                      else if (line == "ask")
+                                          ask_secret("password: ", [&](std::optional<std::string> const& first) {
+                                              if (!first)
+                                                  return log.print(screen, "gave up\n");
+                                              ask_secret("again: ", [&, first](std::optional<std::string> const& again) {
+                                                  log.print(screen, again == first ? "same\n" : "not the same\n");
+                                              });
+                                          });
                                       else if (!line.empty())
                                           log.print(screen, "answer: " + line);
                                   },
@@ -500,6 +524,46 @@ BOOST_AUTO_TEST_CASE(the_terminal_comes_back)
         if (code != -SIGINT) // nobody handles it here: a server does, and closes the console
             BOOST_TEST(terminal.as_before(), keys);
     }
+}
+
+BOOST_AUTO_TEST_CASE(a_password_does_not_show)
+{
+    Terminal terminal{[] { return serve([](Log& log) { log.write(Level::info, "tick"); std::this_thread::sleep_for(10ms); }); }};
+    terminal.wait_last("mangos>");
+    terminal.type("ask\r");
+    terminal.wait_last("password: ");
+    terminal.type("Hidden\t");
+    terminal.wait_last("password: ******"); // under the lines of the log, too
+    terminal.type("\r");
+    terminal.wait_last("again: ");
+    terminal.type("Hidden\r");
+    BOOST_TEST(terminal.wait([&] { return terminal.has("same"); }));
+    terminal.wait_last("mangos>");
+    // Ctrl-C leaves the question, not the program; the line is that of the commands again, with their history.
+    for (auto const* keys : {"ask\rHid\x04", "ask\r"})
+        terminal.type(keys);
+    terminal.wait_last("password: ");
+    terminal.type("Hid\x03");
+    terminal.wait_last("mangos>");
+    BOOST_TEST(terminal.wait([&] { return std::ranges::count(terminal.screen.rows(), "gave up") == 2; }));
+    terminal.type("\x1b[A");
+    terminal.wait_last("mangos>ask");
+    terminal.type("\x15" "end\r");
+    BOOST_TEST(terminal.end() == 3);
+    BOOST_TEST(terminal.as_before());
+    for (auto const& row : terminal.screen.rows())
+        BOOST_TEST(row.find("Hid") == std::string::npos, row);
+    // Then it stops the program again.
+    Terminal other{[] { return serve([](Log&) { std::this_thread::sleep_for(5ms); }); }};
+    other.wait_last("mangos>");
+    other.type("ask\r");
+    other.wait_last("password: ");
+    other.type("\x03");
+    other.wait_last("mangos>");
+    other.type("a");
+    other.wait_last("mangos>a");
+    other.type("\x03");
+    BOOST_TEST(other.end() == -SIGINT);
 }
 
 BOOST_AUTO_TEST_CASE(no_console_on_a_dumb_terminal)
@@ -670,6 +734,10 @@ BOOST_AUTO_TEST_CASE(the_line_in_a_windows_console)
         BOOST_REQUIRE(log.open_console(screen, {.prompt = "mangos>",
                                                    .command =
                                                        [&](std::string const& line) {
+                                                           if (line == "ask")
+                                                               ask_secret("password: ", [&](std::optional<std::string> const& secret) {
+                                                                   log.print(screen, secret ? "given: " + *secret : "gave up");
+                                                               });
                                                            std::lock_guard const lock{typed.mutex};
                                                            typed.lines.push_back(line);
                                                            log.print(screen, "answer: " + line);
@@ -710,6 +778,22 @@ BOOST_AUTO_TEST_CASE(the_line_in_a_windows_console)
         BOOST_TEST(log.flush());
         BOOST_TEST(window.has(L"answer: hello"));
         BOOST_TEST(window.has(L"mangos>hello"));
+        auto const mode = window.mode();
+        window.type(L"ask\r");
+        BOOST_TEST(window.wait_last(L"password:"));
+        window.type(L"abc");
+        BOOST_TEST(window.wait_last(L"password: ***"));
+        BOOST_TEST((window.mode() & ENABLE_PROCESSED_INPUT) == 0u); // Ctrl-C is a key
+        window.type(L"\r");
+        BOOST_TEST(window.wait_last(L"mangos>"));
+        window.type(L"ask\r");
+        BOOST_TEST(window.wait_last(L"password:"));
+        window.press('C', L'\x03');
+        BOOST_TEST(window.wait_last(L"mangos>"));
+        BOOST_TEST(window.mode() == mode);
+        BOOST_TEST(log.flush());
+        BOOST_TEST(window.has(L"given: abc"));
+        BOOST_TEST(window.has(L"gave up"));
         log.write(Level::info, "bye");
     }
     auto const y = window.info().dwCursorPosition.Y;
@@ -723,7 +807,7 @@ BOOST_AUTO_TEST_CASE(typing_under_a_flood_on_windows)
     Window window;
     Log log;
     auto const screen = log.add_screen({.pattern = "%v"});
-    BOOST_REQUIRE(log.open_console(screen, {.prompt = "mangos>"}));
+    BOOST_REQUIRE(log.open_console(screen, {.prompt = "mangos>", .command = {}}));
     std::atomic<bool> over{false};
     std::atomic<int> count{0};
     std::thread flood{[&] {
