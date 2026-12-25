@@ -540,8 +540,9 @@ BOOST_AUTO_TEST_CASE(a_password_does_not_show)
     BOOST_TEST(terminal.wait([&] { return terminal.has("same"); }));
     terminal.wait_last("mangos>");
     // Ctrl-C leaves the question, not the program; the line is that of the commands again, with their history.
-    for (auto const* keys : {"ask\rHid\x04", "ask\r"})
-        terminal.type(keys);
+    terminal.type("ask\rHid\x04");
+    BOOST_TEST(terminal.wait([&] { return terminal.has("gave up"); }));
+    terminal.type("ask\r"); // once the first question is over: between the two, Ctrl-C stops the program
     terminal.wait_last("password: ");
     terminal.type("Hid\x03");
     terminal.wait_last("mangos>");

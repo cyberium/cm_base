@@ -677,6 +677,10 @@ BOOST_FIXTURE_TEST_CASE(a_port_in_use_is_refused, Link)
     listen();
     for (auto const* address : {"127.0.0.1", "0.0.0.0"})
     {
+#ifdef __APPLE__ // all the addresses may be taken beside one of them, which keeps its own clients
+        if (std::string_view{address} == "0.0.0.0")
+            continue;
+#endif
         auto const second = Listener::listen(io.get_executor(), server_tls,
                                              {asio::ip::make_address(address), listener->local_endpoint().port()}, authority,
                                              server_options, [](std::shared_ptr<Connection>) {});
