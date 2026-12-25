@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <cm/net/Server.h>
 
+#include <cm/net/Address.h>
 #include <cm/net/ServerPort.h>
 
 #include <boost/asio/as_tuple.hpp>
@@ -191,10 +192,10 @@ Server::~Server()
 
 cm::expected<tcp::endpoint, std::string> Server::listen(std::string_view address, std::uint16_t port)
 {
-    error_code error;
-    auto const ip = asio::ip::make_address(std::string{address}, error);
-    if (error)
+    auto const known = parse_address(address);
+    if (!known)
         return cm::unexpected("'" + std::string{address} + "' is not an IP address");
+    auto const& ip = *known;
     auto const place = m_state->open(Endpoint{tcp::endpoint{ip, port}}, true, ip.is_v6() && ip.to_v6().is_unspecified());
     if (!place)
         return cm::unexpected("cannot listen on " + std::string{address} + ":" + std::to_string(port) + ": " + place.error());

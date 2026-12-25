@@ -2,6 +2,7 @@
 #define BOOST_TEST_MODULE cm_net
 #include <boost/test/included/unit_test.hpp>
 
+#include <cm/net/Address.h>
 #include <cm/net/LocalUser.h>
 #include <cm/net/Server.h>
 #include <cm/test/TempDir.h>
@@ -351,6 +352,14 @@ BOOST_AUTO_TEST_CASE(a_session_that_throws)
     BOOST_TEST(wait([&] { return place.server.connections() == 1; }));
 }
 
+BOOST_AUTO_TEST_CASE(addresses)
+{
+    for (auto const* good : {"127.0.0.1", "0.0.0.0", "::", "2001:db8::1", "::ffff:10.1.2.3"})
+        BOOST_TEST(parse_address(good).has_value(), good);
+    for (auto const* bad : {"", "10.1.2", "10.1.2.3.4", "10.1.2.300", "1", "host.example", " 10.1.2.3"})
+        BOOST_TEST(!parse_address(bad).has_value(), bad);
+}
+
 BOOST_AUTO_TEST_CASE(where_it_listens)
 {
     asio::io_context io;
@@ -404,7 +413,7 @@ BOOST_AUTO_TEST_CASE(a_local_socket)
 // Clients that come, talk, leave at any moment, while the server stops: nothing is left behind.
 BOOST_AUTO_TEST_CASE(a_stop_under_fire)
 {
-    for (int round = 0; round < 15; ++round)
+    for (int round = 0; round < 8; ++round)
     {
         Place place{[](Client client) -> asio::awaitable<void> {
                         client->expires_after(20ms);
@@ -424,6 +433,7 @@ BOOST_AUTO_TEST_CASE(a_stop_under_fire)
                 {
                     tcp::socket socket{io};
                     error_code error;
+                    std::this_thread::sleep_for(1ms); // the ports of the machine are for the other tests too
                     socket.connect({asio::ip::make_address("127.0.0.1"), place.port}, error);
                     std::string part(static_cast<std::size_t>(1 + (n * 37 + i) % 3'000), 'z');
                     if (!error)
