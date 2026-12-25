@@ -135,6 +135,7 @@ Connection::Result<void> Connection::fill(std::size_t wanted)
         }
         else
             watch(m_read_limit);
+        answer_now();
         m_reading = true;
         // The time limit and who cancels the coroutine (the operators && and || of Asio) stop the read the same way.
         if (cancelled.slot().is_connected())
@@ -289,7 +290,7 @@ void Connection::start_sending()
 
 void Connection::write_next()
 {
-    if (!is_open() || m_shut)
+    if (!is_open() || m_shut || m_write_goes_on)
         return;
     if (m_written == m_writing.size())
     {
@@ -308,14 +309,29 @@ void Connection::write_next()
             return;
         }
     }
+    m_write_goes_on = true;
     m_write_limit = Clock::now() + m_options.stuck;
     watch(m_write_limit);
     m_socket.async_write_some(asio::buffer(m_writing.data() + m_written, std::min(m_writing.size() - m_written, one_write)),
         [self = shared_from_this()](error_code const& error, std::size_t size) { self->on_written(error, size); });
 }
 
+// What the session sent before it waits again: without the turn that start_sending() leaves for the others to join.
+void Connection::answer_now()
+{
+    if (m_write_goes_on)
+        return;
+    {
+        std::lock_guard const lock{m_mutex};
+        if (m_waiting.empty())
+            return;
+    }
+    write_next();
+}
+
 void Connection::on_written(error_code const& error, std::size_t size)
 {
+    m_write_goes_on = false;
     m_written += size;
     if (error)
         return shut(error == asio::error::broken_pipe || error == asio::error::connection_reset ? End::peer : End::error);

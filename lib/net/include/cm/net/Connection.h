@@ -17,7 +17,8 @@
 // Reading: by one coroutine, on the executor of the connection. The bytes read are a view of its buffer: valid until the next
 // read, never copied.
 //
-// Sending: from any thread. What is sent while a write goes on leaves with the next one, all together. A peer that does not
+// Sending: from any thread. What is sent while a write goes on leaves with the next one, all together; an answer leaves as soon
+// as its session reads again. A peer that does not
 // take what it is sent is closed (Options::max_waiting, Options::stuck): it holds neither the memory nor the program.
 //
 // Its io_context lives longer than it does, wherever the program keeps it: declared before, destroyed after.
@@ -167,6 +168,7 @@ private:
     [[nodiscard]] bool has_room(std::size_t size) noexcept; // holding m_mutex
     void start_sending();
     void write_next();
+    void answer_now();
     void on_written(boost::system::error_code const& error, std::size_t size);
     void watch(Clock::time_point limit);
     void on_timer();
@@ -189,6 +191,7 @@ private:
     boost::asio::cancellation_signal m_stop_reading;
     std::vector<std::uint8_t> m_writing;
     std::size_t m_written = 0; // of m_writing
+    bool m_write_goes_on = false;
     // One timer for both limits, moved only when it has to ring sooner.
     boost::asio::steady_timer m_timer;
     Clock::time_point m_rings = Clock::time_point::max();
