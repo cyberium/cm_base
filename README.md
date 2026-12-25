@@ -38,7 +38,7 @@ Without libpq 12 or newer, everything else works and a `postgresql://` address i
 that installs it. `-DPostgreSQL_ROOT=<folder>`: one kept elsewhere; `-DCM_STORE_POSTGRESQL=ON` makes it an error, `OFF` does
 not look for it.
 
-`link` and `store` are tried on Linux only for now.
+Not tried yet: `store` with MySQL or PostgreSQL on Windows, Oracle's MySQL 8.
 
 ## Databases
 

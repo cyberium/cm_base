@@ -6,6 +6,10 @@ include_guard(GLOBAL)
 add_library(cm_boost INTERFACE)
 add_library(cm::boost ALIAS cm_boost)
 target_compile_definitions(cm_boost INTERFACE BOOST_ALL_NO_LIB) # Visual Studio: nothing linked by itself
+if(WIN32)
+    # Asio and Boost.Test include windows.h: Windows 10, without the macros min and max nor the old winsock.h
+    target_compile_definitions(cm_boost INTERFACE _WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 
 if(NOT TARGET Boost::headers)
     find_package(Boost 1.83 CONFIG QUIET GLOBAL)
