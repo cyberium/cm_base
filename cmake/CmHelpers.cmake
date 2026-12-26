@@ -38,6 +38,30 @@ function(cm_add_test name)
     set_tests_properties(${name} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
 endfunction()
 
+# cm_embed_text(<target> <name> <file>): the text of a file inside a program, `extern std::string_view const <name>;`. As
+# bytes: Visual Studio refuses long strings.
+function(cm_embed_text target name file)
+    if(NOT TARGET ${target})
+        return() # the tests are not built
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+    file(READ "${file}" bytes HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${bytes}")
+    string(REPEAT "0x..," 20 line)
+    string(REGEX REPLACE "(${line})" "\\1\n" bytes "${bytes}")
+    set(source "${CMAKE_CURRENT_BINARY_DIR}/${name}.cpp")
+    file(CONFIGURE OUTPUT "${source}" @ONLY CONTENT [[
+// Made by CMake
+#include <string_view>
+static unsigned char const bytes[] = {
+@bytes@};
+extern std::string_view const @name@;
+std::string_view const @name@{reinterpret_cast<char const*>(bytes), sizeof bytes};
+]])
+    set_source_files_properties("${source}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_sources(${target} PRIVATE "${source}")
+endfunction()
+
 # cm_add_fuzzer(<name> SOURCES <files...> [LIBS <targets...>]): only with CM_FUZZ (Clang, libFuzzer).
 function(cm_add_fuzzer name)
     if(NOT CM_FUZZ)

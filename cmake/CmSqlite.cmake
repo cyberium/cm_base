@@ -1,10 +1,17 @@
 # SPDX-License-Identifier: MIT
-# cm::sqlite: SQLite 3.37 or newer, that of the system or downloaded. CMAKE_DISABLE_FIND_PACKAGE_SQLite3=ON: always
-# downloaded.
+# cm::sqlite: SQLite 3.37 or newer. That of the project that takes cm_base (CM_SQLITE_TARGET), else that of the system, else
+# downloaded. CMAKE_DISABLE_FIND_PACKAGE_SQLite3=ON: always downloaded.
 include_guard(GLOBAL)
 
 add_library(cm_sqlite INTERFACE)
 add_library(cm::sqlite ALIAS cm_sqlite)
+
+# A program has only one SQLite: two would not see the locks of each other.
+set(CM_SQLITE_TARGET "" CACHE STRING "The target of the SQLite to use, instead of looking for one")
+if(CM_SQLITE_TARGET)
+    target_link_libraries(cm_sqlite INTERFACE ${CM_SQLITE_TARGET})
+    return()
+endif()
 
 find_package(SQLite3 3.37 QUIET GLOBAL)
 if(SQLite3_FOUND)

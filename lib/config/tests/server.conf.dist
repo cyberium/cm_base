@@ -1,0 +1,36 @@
+#####################################
+# A server
+#####################################
+
+[ServerConf]
+ConfVersion=2026122601
+
+###################################################################################################
+# CONNECTIONS
+#
+#    Port
+#        Port on which the server listens
+#        Default: 8085
+#                 0 (any)
+#
+#    LogsDir
+#        Folder of the logs
+#
+#    map.los
+#    map.height
+#        Two that go together
+#        Default: 1
+#
+
+Port = 8085
+LogsDir = ""
+Name = "42"
+map.los = 1
+map.height = 1
+Rate.Health = 1.5
+
+# RATES
+#    Rate.Health
+#        How fast it comes back
+###################################################################################################
+Alone = yes

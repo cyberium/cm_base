@@ -6,6 +6,7 @@ What the CMaNGOS programs have in common, so that it is written once. C++20, MIT
 |---|---|---|
 | `log` | `cm::log` | the log of a server: a coloured screen, files that rotate, other destinations; who writes a line never waits. And its console: a line to type commands, always under the log |
 | `paths` | `cm::paths` | where the files of a program are, whatever folder it is started from |
+| `config` | `cm::config` | the settings of a server: its configuration file, or a small database in its place; to see and change them |
 | `bytes` | `cm::bytes` | binary messages read and written within their limits, `cm::expected` |
 | `crypto` | `cm::crypto` | SRP6, HMAC, authenticator codes, random numbers |
 | `store` | `cm::store` | one database class for SQLite, MySQL, MariaDB and PostgreSQL, and its asynchronous form; tables described once in C++, migrations; settings |
@@ -30,6 +31,7 @@ CMake 3.25, and GCC 14, Clang 19 or Visual Studio 2022. Then, for each part:
 |---|---|
 | `log` | spdlog, downloaded |
 | `paths`, `bytes` | |
+| `config` | SQLite |
 | `crypto` | OpenSSL 3 |
 | `net` | Boost |
 | `link` | OpenSSL 3, Boost |
