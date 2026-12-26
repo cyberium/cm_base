@@ -368,9 +368,11 @@ BOOST_AUTO_TEST_CASE(download_with_https)
     X509_gmtime_adj(X509_getm_notBefore(cert.get()), -3600);
     X509_gmtime_adj(X509_getm_notAfter(cert.get()), 3600);
     X509_set_pubkey(cert.get(), key.get());
-    auto* const name = X509_get_subject_name(cert.get());
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const*>("test"), -1, -1, 0);
-    X509_set_issuer_name(cert.get(), name);
+    // Not that of the certificate, which cannot be changed any more with OpenSSL 4
+    std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> const name{X509_NAME_new(), X509_NAME_free};
+    X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const*>("test"), -1, -1, 0);
+    X509_set_subject_name(cert.get(), name.get());
+    X509_set_issuer_name(cert.get(), name.get());
     BOOST_REQUIRE(X509_sign(cert.get(), key.get(), EVP_sha256()) > 0);
     asio::ssl::context tls{asio::ssl::context::tls_server};
     SSL_CTX_use_certificate(tls.native_handle(), cert.get());
