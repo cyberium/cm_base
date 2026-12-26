@@ -58,13 +58,14 @@ std::optional<char> next_character(Clock::time_point end)
 
 Ask ask_in_terminal(std::chrono::seconds limit)
 {
-    return [limit](std::string const& question, std::vector<std::string> const& choices) -> std::optional<std::size_t> {
+    return [limit](std::string const& question, std::vector<std::string> const& choices, std::size_t otherwise) -> std::optional<std::size_t> {
         if (!has_terminal())
             return std::nullopt;
-        std::cout << '\n' << question << '\n';
+        std::string const line(78, '-');
+        std::cout << '\n' << line << '\n' << question << "\n\n";
         for (std::size_t i = 0; i < choices.size(); ++i)
             std::cout << "  " << i + 1 << ". " << choices[i] << '\n';
-        std::cout << "Your choice, 1 to " << choices.size() << " (nothing in " << limit.count() << " seconds: not answered): " << std::flush;
+        std::cout << "\nYour choice (" << otherwise + 1 << " if there is no answer in " << limit.count() << " seconds): " << std::flush;
         auto const end = Clock::now() + limit;
         while (auto const c = next_character(end))
             if (*c > '0' && static_cast<std::size_t>(*c - '0') <= choices.size())

@@ -74,7 +74,7 @@ void sql(fs::path const& file, char const* text)
     sqlite3_close(base);
 }
 
-std::optional<std::size_t> nobody(std::string const&, std::vector<std::string> const&)
+std::optional<std::size_t> nobody(std::string const&, std::vector<std::string> const&, std::size_t)
 {
     return std::nullopt;
 }
@@ -84,9 +84,10 @@ struct Person
 {
     std::string wanted;
     std::vector<std::string> asked{};
-    std::optional<std::size_t> operator()(std::string const& question, std::vector<std::string> const& choices)
+    std::optional<std::size_t> operator()(std::string const& question, std::vector<std::string> const& choices, std::size_t otherwise)
     {
         asked.push_back(question);
+        BOOST_TEST(otherwise < choices.size());
         for (std::size_t i = 0; i < choices.size(); ++i)
             if (choices[i].find(wanted) != std::string::npos)
                 return i;
@@ -326,7 +327,7 @@ BOOST_FIXTURE_TEST_CASE(a_file_is_put_aside_when_somebody_says_so, Place)
 {
     put(conf, "Port = 7\n");
     Settings settings;
-    Person no{"No"};
+    Person no{"Keep using"};
     BOOST_TEST(error_of(settings.start(options_of(conf), std::ref(no))) == "");
     BOOST_TEST(no.asked.size() == 1U);
     BOOST_TEST((settings.origin() == Origin::file));
@@ -339,7 +340,7 @@ BOOST_FIXTURE_TEST_CASE(a_file_is_put_aside_when_somebody_says_so, Place)
     BOOST_TEST(!settings.run(change, nullptr, out, nobody));
     BOOST_TEST(value_in(db, "Port") == "7");
     put(fs::path{conf} += ".old", "an older one");
-    Person yes{"Yes"};
+    Person yes{"from now on"};
     BOOST_TEST(settings.run(change, nullptr, out, std::ref(yes)));
     BOOST_TEST(!fs::exists(conf));
     BOOST_TEST(fs::exists(fs::path{conf} += ".old2")); // nothing is lost
@@ -399,7 +400,7 @@ BOOST_FIXTURE_TEST_CASE(an_older_program_asks, Place)
     sql(db, "PRAGMA user_version = 9");
     Person stop{"Stop"};
     BOOST_TEST(has(error_of(settings.start(options_of(conf), std::ref(stop))), "later version"));
-    Person again{"Begin again"};
+    Person again{"Start again"};
     BOOST_TEST(error_of(settings.start(options_of(conf), std::ref(again))) == "");
     BOOST_TEST(settings.find("Port").value() == "8085");
 }

@@ -67,8 +67,9 @@ enum class Origin : unsigned char
     new_database, // there was nothing: made with the values of the documentation
 };
 
-// Asks something to who started the program, and gives the number of the choice, from 0. Nothing when nobody answers.
-using Ask = std::function<std::optional<std::size_t>(std::string const& question, std::vector<std::string> const& choices)>;
+// Asks something to who started the program, and gives the number of the choice, from 0. Nothing when nobody answers: it is then as
+// if the answer was `otherwise`, which is what is said to people.
+using Ask = std::function<std::optional<std::size_t>(std::string const& question, std::vector<std::string> const& choices, std::size_t otherwise)>;
 // In the terminal, for a program whose log and console are not started yet. Nobody answers after `limit`, nor when the program
 // is a service or is given its input by another one.
 [[nodiscard]] Ask ask_in_terminal(std::chrono::seconds limit);

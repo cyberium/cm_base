@@ -171,12 +171,13 @@ cm::expected<void, std::string> Settings::start(Options options, Ask const& ask)
 
     auto const copy = find_copy();
     auto const back = "Go back to the settings of before the last update";
+    auto const what = "\n\nWhat do you want to do?";
     if (!opened)
     {
-        std::vector<std::string> choices{"Stop, and change nothing", "Begin again with the default values"};
+        std::vector<std::string> choices{"Stop here, and change nothing", "Start again with the default settings"};
         if (!copy.empty())
             choices.emplace_back(back);
-        auto const answer = ask(opened.error() + "\nWhatever the choice, this file is kept.", choices);
+        auto const answer = ask(opened.error().substr(0, opened.error().find('\n')) + "\n\nWhatever you choose, the present file is kept." + what, choices, copy.empty() ? 0 : 2);
         if (answer == 0U || (!answer && copy.empty()))
             return opened;
         auto const done = answer == 1U ? reset() : restore();
@@ -187,7 +188,8 @@ cm::expected<void, std::string> Settings::start(Options options, Ask const& ask)
     }
     if (m_later)
     {
-        if (!copy.empty() && ask("The settings of " + m_database.string() + " were used by a later version of this program.", {"Keep them", back}) == 1U)
+        if (!copy.empty() && ask("These settings were last used by a newer version of this program:\n\n  " + m_database.string() + what,
+                                 {"Keep them: what this version does not know is ignored", back}, 0) == 1U)
         {
             auto const done = restore();
             if (!done)
@@ -207,9 +209,11 @@ cm::expected<void, std::string> Settings::start(Options options, Ask const& ask)
     }
     if (m_origin == Origin::file && m_copy_error.empty() && !database::was_asked(m_database, "file"))
     {
-        auto const answer = ask("The settings of " + m_file.string() + " are now in " + m_database.string() +
-                                    ", and this file is not needed any more.\nPut it aside? It is kept, as " + m_file.filename().string() + ".old.",
-            {"Yes, use the database", "No, go on with the file"});
+        auto const old_name = m_file.filename().string();
+        auto const new_name = m_database.filename().string();
+        auto const answer = ask("Your settings have a new place. They were copied, nothing is lost:\n\n  before:  " + m_file.string() + "\n  now:     " +
+                                    m_database.string() + what,
+            {"Use " + new_name + " from now on (recommended). " + old_name + " is renamed " + old_name + ".old", "Keep using " + old_name}, 1);
         database::set_asked(m_database, "file");
         if (answer == 0U)
         {
@@ -239,7 +243,7 @@ cm::expected<std::string, std::string> Settings::put_file_aside()
     fs::rename(m_file, kept, error);
     if (error)
         return cm::unexpected(m_file.string() + " cannot be renamed: " + error.message() + ". It is still used first.");
-    auto out = m_database.string() + " is used from now on. The file is kept: " + kept.string() + ".";
+    auto out = m_database.string() + " is used from now on. The old file is kept: " + kept.string() + ".";
     if (auto const done = read(); !done)
         return cm::unexpected(done.error());
     return out;
@@ -504,9 +508,10 @@ bool Settings::run(std::span<std::string const> changes, std::string const* list
     bool good = true;
     if (!changes.empty() && !m_database.empty() && file_is_used())
     {
-        auto const answer = ask(m_file.string() + " is used first.\nPut it aside, to use " + m_database.string() + " from now on? It is kept, as " +
-                                    m_file.filename().string() + ".old.",
-            {"Yes, and make this change", "No, change nothing"});
+        auto const old_name = m_file.filename().string();
+        auto const new_name = m_database.filename().string();
+        auto const answer = ask("This program still uses " + m_file.string() + ".\nA change in " + new_name + " would have no effect.\n\nWhat do you want to do?",
+            {"Use " + new_name + " from now on, and make this change. " + old_name + " is renamed " + old_name + ".old", "Cancel"}, 1);
         auto const done = answer == 0U ? put_file_aside() : cm::expected<std::string, std::string>{cm::unexpected(m_file.string() + " is used first: nothing is changed.")};
         out << (done ? *done : done.error()) << '\n';
         if (!done)
