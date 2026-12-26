@@ -124,7 +124,7 @@ BOOST_AUTO_TEST_CASE(a_text)
     BOOST_TEST(wrong.wrong[0].text == "hello");
     BOOST_TEST(wrong.wrong[1].number == 4U);
     BOOST_TEST(parse("").entries.empty());
-    BOOST_TEST(parse(std::string_view("P\0o\0=\0001\0\n\0", 11)).entries.empty()); // UTF-16
+    BOOST_TEST(parse(std::string{'P', '\0', '=', '\0', '1', '\0', '\n', '\0'}).entries.empty()); // UTF-16
 
     BOOST_TEST(as_number("Yes").value() == "1");
     BOOST_TEST(as_number("false").value() == "0");
