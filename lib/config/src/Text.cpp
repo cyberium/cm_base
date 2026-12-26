@@ -66,23 +66,47 @@ bool is_number(std::string_view text)
     return !copy.empty() && end == copy.c_str() + copy.size();
 }
 
-cm::expected<std::vector<Entry>, std::size_t> parse(std::string_view text)
+std::optional<std::string> as_number(std::string_view text)
+{
+    auto const word = lower(text);
+    if (word == "true" || word == "yes" || word == "on")
+        return "1";
+    if (word == "false" || word == "no" || word == "off")
+        return "0";
+    auto const sign = text.starts_with('-') || text.starts_with('+') ? std::size_t{1} : std::size_t{0};
+    auto const is_digit = [&](std::size_t at) { return at < text.size() && text[at] >= '0' && text[at] <= '9'; };
+    auto out = std::string{text};
+    if (!is_digit(sign))
+    {
+        if (sign >= text.size() || text[sign] != '.' || !is_digit(sign + 1))
+            return std::nullopt;
+        out.insert(sign, "0"); // .5
+    }
+    auto const value = std::strtod(out.c_str(), nullptr);
+    return value >= -2147483648.0 && value <= 2147483647.0 ? std::optional{out} : std::nullopt;
+}
+
+Parsed parse(std::string_view text)
 {
     if (text.starts_with("\xEF\xBB\xBF")) // the mark that some editors of Windows put first
         text.remove_prefix(3);
-    std::vector<Entry> entries;
+    Parsed out;
     for (std::size_t number = 1; !text.empty(); ++number)
     {
         auto const line = trim(next_line(text));
         if (line.empty() || line.front() == '#' || line.front() == '[')
             continue;
         auto const equals = line.find('=');
-        if (equals == std::string_view::npos)
-            return cm::unexpected(number);
+        auto const name = trim(line.substr(0, equals));
+        if (equals == std::string_view::npos || name.empty() || line.find('\0') != std::string_view::npos)
+        {
+            out.wrong.push_back({number, std::string{line}});
+            continue;
+        }
         auto const value = trim(line.substr(equals + 1));
-        entries.push_back({std::string{trim(line.substr(0, equals))}, std::string{clean_value(value)}, value.starts_with('"')});
+        out.entries.push_back({std::string{name}, std::string{clean_value(value)}, value.starts_with('"')});
     }
-    return entries;
+    return out;
 }
 
 Entry const* find_entry(std::vector<Entry> const& entries, std::string_view name)

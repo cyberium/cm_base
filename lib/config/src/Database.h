@@ -31,8 +31,4 @@ namespace cm::config::database
 // One setting, in a file that exists.
 [[nodiscard]] cm::expected<void, std::string> set(std::filesystem::path const& file, std::string_view name, std::string_view value);
 
-// What was asked already is not asked again. Forgotten with the file.
-[[nodiscard]] bool was_asked(std::filesystem::path const& file, std::string_view question);
-void set_asked(std::filesystem::path const& file, std::string_view question);
-
 } // namespace cm::config::database

@@ -161,20 +161,4 @@ cm::expected<void, std::string> set(std::filesystem::path const& file, std::stri
     return {};
 }
 
-bool was_asked(std::filesystem::path const& file, std::string_view question)
-{
-    File base;
-    bool found = false;
-    return base.open(file, SQLITE_OPEN_READONLY) &&
-           base.run("SELECT 1 FROM asked WHERE question = ?", {question}, [&](sqlite3_stmt*) { found = true; }) && found;
-}
-
-void set_asked(std::filesystem::path const& file, std::string_view question)
-{
-    // Not written, it is only asked another time.
-    if (File base; base.open(file, SQLITE_OPEN_READWRITE) && base.wrong_version().empty() &&
-                   base.execute("CREATE TABLE IF NOT EXISTS asked (question TEXT NOT NULL PRIMARY KEY)"))
-        static_cast<void>(base.run("INSERT OR IGNORE INTO asked (question) VALUES (?)", {question}, [](sqlite3_stmt*) {}));
-}
-
 } // namespace cm::config::database

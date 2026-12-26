@@ -2,8 +2,8 @@
 // The text of a configuration file.
 #pragma once
 
-#include <cm/bytes/Expected.h>
-
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,9 +24,23 @@ struct Entry
 // Without the spaces around it, then without its quotes: what is between them is kept as it is.
 [[nodiscard]] std::string_view clean_value(std::string_view text) noexcept;
 [[nodiscard]] bool is_number(std::string_view text);
+// What a program that wants a number can read: 1 or 0 for true or false, yes or no, on or off; the text itself when a number of 32
+// bits begins it; else nothing.
+[[nodiscard]] std::optional<std::string> as_number(std::string_view text);
 
-// In the order of the text; a name given twice is there twice. The error is the number of the first line that is not one.
-[[nodiscard]] cm::expected<std::vector<Entry>, std::size_t> parse(std::string_view text);
+struct Line
+{
+    std::size_t number = 0; // from 1
+    std::string text;
+};
+
+struct Parsed
+{
+    std::vector<Entry> entries; // in the order of the text; a name given twice is there twice
+    std::vector<Line> wrong;    // what is not a setting, a comment or a title
+};
+
+[[nodiscard]] Parsed parse(std::string_view text);
 // The last one of this name, whatever the case; nullptr when there is none.
 [[nodiscard]] Entry const* find_entry(std::vector<Entry> const& entries, std::string_view name);
 Entry const* find_entry(std::vector<Entry> const&& entries, std::string_view name) = delete;

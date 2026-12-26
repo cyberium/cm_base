@@ -74,7 +74,7 @@ std::optional<std::string> from_environment(std::string const& prefix, std::stri
 
 std::vector<Entry> documented(std::string_view documentation)
 {
-    return parse(documentation).value_or(std::vector<Entry>{});
+    return parse(documentation).entries;
 }
 
 void remove_entry(std::vector<Entry>& entries, std::string_view name)
@@ -82,9 +82,9 @@ void remove_entry(std::vector<Entry>& entries, std::string_view name)
     std::erase_if(entries, [wanted = lower(name)](Entry const& entry) { return lower(entry.name) == wanted; });
 }
 
-// What the database keeps of a file: one value for each name, the last. Its version too, which says how old these settings are,
-// and the names that are known and that it does not have.
-std::vector<Entry> to_copy(std::vector<Entry> const& entries, std::vector<Entry> const& known)
+// What the database keeps of a file: one value for each name, the last, and the names that are known and that it does not have.
+// With all of them, it is up to date: its version is that of the documentation.
+std::vector<Entry> to_copy(std::vector<Entry> const& entries, std::vector<Entry> const& known, std::string_view version_name)
 {
     std::vector<Entry> out;
     for (auto const& entry : entries)
@@ -93,7 +93,49 @@ std::vector<Entry> to_copy(std::vector<Entry> const& entries, std::vector<Entry>
     for (auto const& entry : known)
         if (find_entry(out, entry.name) == nullptr)
             out.push_back({entry.name, "", false, false});
+    if (auto const* const version = version_name.empty() ? nullptr : find_entry(known, version_name))
+    {
+        remove_entry(out, version_name);
+        out.push_back(*version);
+    }
     return out;
+}
+
+// For the log: one line, not too long, and nothing that a terminal would obey.
+std::string printable(std::string text)
+{
+    std::erase_if(text, [](char c) { return static_cast<unsigned char>(c) < ' ' || c == '\x7F'; });
+    return text.size() <= 60 ? text : text.substr(0, 57) + "...";
+}
+
+// Makes the settings of a file usable, however old or damaged it is, and says what was wrong.
+std::vector<std::string> repair(Parsed& file, std::vector<Entry> const& known, std::string_view version_name)
+{
+    std::vector<std::string> said;
+    for (auto const& line : file.wrong)
+        said.push_back("line " + std::to_string(line.number) + " is ignored, it is not a setting: " + printable(line.text));
+    std::string strangers;
+    for (auto& entry : file.entries)
+    {
+        if (find_entry(file.entries, entry.name) != &entry)
+        {
+            said.push_back(printable(entry.name) + " = " + printable(entry.value) + " is ignored: this setting is there again below");
+            continue;
+        }
+        auto const* const documented_one = find_entry(known, entry.name);
+        if (documented_one == nullptr)
+            strangers += (strangers.empty() ? "" : ", ") + printable(entry.name);
+        else if (!documented_one->quoted && is_number(documented_one->value) && lower(entry.name) != lower(version_name))
+        {
+            auto const usable = as_number(entry.value);
+            if (!usable)
+                said.push_back(entry.name + " = " + printable(entry.value) + " is not a number that can be used: it takes its default value, " + documented_one->value);
+            entry.value = usable.value_or(documented_one->value);
+        }
+    }
+    if (!strangers.empty())
+        said.push_back("not known by this version, but kept: " + strangers);
+    return said;
 }
 
 bool same(std::vector<Entry> const& a, std::vector<Entry> const& b)
@@ -149,7 +191,7 @@ cm::expected<void, std::string> Settings::open(Options options)
 
 bool Settings::file_is_used() const
 {
-    return m_options.database.empty() && is_there(m_file);
+    return m_options.database.empty() && !m_file_is_useless && is_there(m_file);
 }
 
 cm::expected<void, std::string> Settings::make()
@@ -207,34 +249,18 @@ cm::expected<void, std::string> Settings::start(Options options, Ask const& ask)
         }
         return opened;
     }
-    if (m_origin == Origin::file && m_copy_error.empty() && !database::was_asked(m_database, "file"))
-    {
-        auto const old_name = m_file.filename().string();
-        auto const new_name = m_database.filename().string();
-        auto const answer = ask("Your settings have a new place. They were copied, nothing is lost:\n\n  before:  " + m_file.string() + "\n  now:     " +
-                                    m_database.string() + what,
-            {"Use " + new_name + " from now on (recommended). " + old_name + " is renamed " + old_name + ".old", "Keep using " + old_name}, 1);
-        database::set_asked(m_database, "file");
-        if (answer == 0U)
-        {
-            auto const done = put_file_aside();
-            m_done = done ? *done : done.error();
-        }
-    }
+    import_file();
     return opened;
 }
 
-cm::expected<std::string, std::string> Settings::put_file_aside()
+void Settings::import_file()
 {
-    if (m_database.empty() || !file_is_used())
-        return cm::unexpected(std::string{"There is no configuration file in use."});
-    if (auto const done = read(); !done) // what it has now is copied
-        return cm::unexpected(done.error());
-    if (!m_copy_error.empty())
-        return cm::unexpected("The settings could not be copied in " + m_database.string() + ": " + m_copy_error + ".");
+    // Its settings were copied when it was read.
+    if (m_database.empty() || m_origin != Origin::file || !m_copy_error.empty())
+        return;
     auto kept = m_file;
     kept += ".old";
-    for (int i = 2; is_there(kept); ++i)
+    for (int i = 1; is_there(kept); ++i)
     {
         kept = m_file;
         kept += ".old" + std::to_string(i);
@@ -242,17 +268,24 @@ cm::expected<std::string, std::string> Settings::put_file_aside()
     std::error_code error;
     fs::rename(m_file, kept, error);
     if (error)
-        return cm::unexpected(m_file.string() + " cannot be renamed: " + error.message() + ". It is still used first.");
-    auto out = m_database.string() + " is used from now on. The old file is kept: " + kept.string() + ".";
-    if (auto const done = read(); !done)
-        return cm::unexpected(done.error());
-    return out;
+    {
+        m_copy_error = "it cannot be renamed " + kept.filename().string() + ": " + error.message();
+        return;
+    }
+    auto report = std::move(m_report);
+    if (read())
+        m_done = "The configuration file " + m_file.string() + " was found. Its settings are now in " + m_database.string() +
+                 ", which is used from now on. The file is not needed any more: it was renamed " + kept.filename().string() + ".";
+    m_report = std::move(report);
 }
 
 cm::expected<void, std::string> Settings::reload()
 {
     m_done.clear();
-    return read();
+    auto done = read();
+    if (done)
+        import_file();
+    return done;
 }
 
 cm::expected<void, std::string> Settings::read()
@@ -262,22 +295,40 @@ cm::expected<void, std::string> Settings::read()
     m_added.clear();
     m_saved.clear();
     m_later = false;
-    auto const from_file = m_database.empty() || file_is_used();
+    m_report.clear();
+    m_file_is_useless = false;
+    auto from_file = m_database.empty() || file_is_used();
     if (from_file)
     {
         std::ifstream in{m_file, std::ios::binary};
         std::string const text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
         if (!in.is_open() || in.bad())
             return cm::unexpected("Could not read the configuration file " + m_file.string() + ".");
-        auto entries = parse(text);
-        if (!entries)
-            return cm::unexpected("In the configuration file " + m_file.string() + ", line " + std::to_string(entries.error()) + " has no \"=\".");
-        values->entries = std::move(*entries);
-
+        auto parsed = parse(text);
+        if (m_database.empty())
+        {
+            if (!parsed.wrong.empty())
+                return cm::unexpected("In the configuration file " + m_file.string() + ", line " + std::to_string(parsed.wrong.front().number) + " has no \"=\".");
+        }
+        else if (std::ranges::none_of(parsed.entries, [&](Entry const& entry) { return find_entry(known, entry.name) != nullptr; }))
+        {
+            m_report.push_back("no setting of this program could be read in " + m_file.string() + ": this file is left as it is, and not used");
+            m_file_is_useless = true;
+            from_file = false;
+            if (!is_there(m_database))
+                if (auto const made = database::write(m_database, known, {}); !made)
+                    return cm::unexpected(m_database.string() + " cannot be made: " + made.error() + ".");
+        }
+        else
+            m_report = repair(parsed, known, m_options.version_name);
+        values->entries = std::move(parsed.entries);
+    }
+    if (from_file)
+    {
         m_copy_error.clear();
         if (!m_database.empty())
         {
-            auto const copy = to_copy(values->entries, known);
+            auto const copy = to_copy(values->entries, known, m_options.version_name);
             auto const before = is_there(m_database) ? database::read(m_database) : cm::unexpected(std::string{});
             if (!before || !same(*before, copy))
                 if (auto const written = database::write(m_database, copy, copy_name(m_database, "previous")); !written)
@@ -345,19 +396,26 @@ std::string Settings::describe_origin() const
 {
     std::string out = m_done.empty() ? "" : m_done + "\n";
     if (m_origin == Origin::new_database)
-        return out + "There was no configuration: " + m_database.string() + " is made, with the default values.";
-    if (m_origin == Origin::database)
-    {
+        out += "There was no configuration: " + m_database.string() + " is made, with the default values.";
+    else if (m_origin == Origin::database)
         out += "Using the configuration of " + m_database.string() + ".";
-        for (auto const& name : m_added)
-            out += "\nNew setting: " + name + " = " + find(name).value_or("");
-        if (!m_saved.empty())
-            out += "\nThe settings of before are kept in " + m_saved.string() + ".";
-        return out;
-    }
-    out += "Using the configuration file " + m_file.string() + ".";
+    else
+        out += "Using the configuration file " + m_file.string() + ".";
     if (!m_database.empty() && !m_copy_error.empty())
-        out += "\nIts settings could not be copied in " + m_database.string() + ": " + m_copy_error + ".";
+        out += "\nIt will be read again at each start, because its settings could not be moved to " + m_database.string() + ": " + m_copy_error + ".";
+    for (auto const& name : m_added)
+        out += "\nNew setting: " + name + " = " + find(name).value_or("");
+    if (!m_saved.empty())
+        out += "\nThe settings of before are kept in " + m_saved.string() + ".";
+    if (!m_report.empty())
+    {
+        constexpr std::size_t enough = 20; // a file of something else has thousands of wrong lines
+        out += "\nIn the configuration file, this needs your attention:";
+        for (std::size_t i = 0; i < std::min(enough, m_report.size()); ++i)
+            out += "\n  - " + m_report[i] + ".";
+        if (m_report.size() > enough)
+            out += "\n  - and " + std::to_string(m_report.size() - enough) + " others.";
+    }
     return out;
 }
 
@@ -436,16 +494,29 @@ std::string Settings::show() const
 
 cm::expected<std::string, std::string> Settings::change(std::string_view name, std::string_view value)
 {
-    if (m_database.empty() || file_is_used())
-        return cm::unexpected(m_file.string() + " is used first.");
+    if (m_database.empty())
+        return cm::unexpected("These settings are in a file: change " + m_file.string() + ".");
+    if (file_is_used()) // it came after the start, or could not be renamed
+    {
+        if (auto const done = reload(); !done)
+            return cm::unexpected(done.error());
+        if (file_is_used())
+            return cm::unexpected(describe_origin());
+    }
     name = trim(name);
     value = clean_value(value);
     if (name.empty())
         return cm::unexpected(std::string{"A setting has a name."});
     auto const known = documented(m_options.documentation);
     auto const* const entry = find_entry(known, name);
-    if (entry != nullptr && !entry->quoted && is_number(entry->value) && !is_number(value))
-        return cm::unexpected(entry->name + " is a number, " + entry->value + " by default.");
+    std::string number_text;
+    if (entry != nullptr && !entry->quoted && is_number(entry->value))
+    {
+        number_text = as_number(value).value_or("");
+        if (!is_number(number_text))
+            return cm::unexpected(entry->name + " is a number, " + entry->value + " by default.");
+        value = number_text;
+    }
     auto const written_name = entry != nullptr ? entry->name : std::string{name};
     if (auto const done = database::set(m_database, written_name, value); !done)
         return cm::unexpected(m_database.string() + " cannot be changed: " + done.error() + ".");
@@ -503,19 +574,13 @@ cm::expected<std::string, std::string> Settings::reset()
     return m_database.string() + " has the default values now. The settings that were used are in " + copy_name(m_database, "previous").string() + ".";
 }
 
-bool Settings::run(std::span<std::string const> changes, std::string const* listed, std::ostream& out, Ask const& ask)
+bool Settings::run(std::span<std::string const> changes, std::string const* listed, std::ostream& out)
 {
     bool good = true;
-    if (!changes.empty() && !m_database.empty() && file_is_used())
+    if (!changes.empty() && file_is_used())
     {
-        auto const old_name = m_file.filename().string();
-        auto const new_name = m_database.filename().string();
-        auto const answer = ask("This program still uses " + m_file.string() + ".\nA change in " + new_name + " would have no effect.\n\nWhat do you want to do?",
-            {"Use " + new_name + " from now on, and make this change. " + old_name + " is renamed " + old_name + ".old", "Cancel"}, 1);
-        auto const done = answer == 0U ? put_file_aside() : cm::expected<std::string, std::string>{cm::unexpected(m_file.string() + " is used first: nothing is changed.")};
-        out << (done ? *done : done.error()) << '\n';
-        if (!done)
-            return false;
+        import_file();
+        out << describe_origin() << '\n';
     }
     for (std::string_view const wanted : changes)
     {
