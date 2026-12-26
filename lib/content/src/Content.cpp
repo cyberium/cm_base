@@ -551,6 +551,10 @@ private:
             sqlite3_busy_timeout(base.get(), 1000);
             if (base.text("PRAGMA journal_mode = DELETE") != "delete" || !base.execute("BEGIN EXCLUSIVE; COMMIT"))
                 return cm::unexpected(file() + " cannot be replaced: another program uses it. Is a server still running?");
+            base.close();
+            // Everything is in the file now. The SQLite of macOS leaves these two there.
+            for (auto const* const suffix : {"-wal", "-shm"})
+                delete_file(with(o.database, suffix));
         }
         kept = kept_name(old.schema);
         if (auto done = move_file(o.database, kept); !done)

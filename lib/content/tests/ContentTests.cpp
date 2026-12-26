@@ -468,6 +468,17 @@ BOOST_FIXTURE_TEST_CASE(another_schema, Installed)
     BOOST_TEST(count(".before") == 1);
 }
 
+// The SQLite of macOS leaves them when a database is closed.
+BOOST_FIXTURE_TEST_CASE(files_left_beside_the_old_one, Installed)
+{
+    server.publish("s2", "c1", "2026-01-02", world("s2", "c1", "Two"));
+    put(dir / "world.db-shm", "left there");
+    BOOST_TEST(start("s2") == "");
+    BOOST_TEST(npc(1) == "Two");
+    BOOST_TEST(count("-shm") + count("-wal") == 0);
+    BOOST_TEST(count(".before") == 1);
+}
+
 BOOST_FIXTURE_TEST_CASE(used_by_another_program, Installed)
 {
     server.publish("s2", "c1", "2026-01-02", world("s2", "c1", "Two"));
