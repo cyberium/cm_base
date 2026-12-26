@@ -7,6 +7,7 @@ What the CMaNGOS programs have in common, so that it is written once. C++20, MIT
 | `log` | `cm::log` | the log of a server: a coloured screen, files that rotate, other destinations; who writes a line never waits. And its console: a line to type commands, always under the log |
 | `paths` | `cm::paths` | where the files of a program are, whatever folder it is started from |
 | `config` | `cm::config` | the settings of a server: its configuration file, or a small database in its place; to see and change them |
+| `content` | `cm::content` | a published SQLite database, the world of a server: downloaded, replaced when the server needs another one, with the changes of its user made again |
 | `bytes` | `cm::bytes` | binary messages read and written within their limits, `cm::expected` |
 | `crypto` | `cm::crypto` | SRP6, HMAC, authenticator codes, random numbers |
 | `store` | `cm::store` | one database class for SQLite, MySQL, MariaDB and PostgreSQL, and its asynchronous form; tables described once in C++, migrations; settings |
@@ -32,12 +33,13 @@ CMake 3.25, and GCC 14, Clang 19 or Visual Studio 2022. Then, for each part:
 | `log` | spdlog, downloaded |
 | `paths`, `bytes` | |
 | `config` | SQLite |
+| `content` | OpenSSL 3, Boost, SQLite, zlib |
 | `crypto` | OpenSSL 3 |
 | `net` | Boost |
 | `link` | OpenSSL 3, Boost |
 | `store` | OpenSSL 3, Boost, SQLite; libpq for PostgreSQL, if it is there |
 
-Boost (1.83) and SQLite (3.37) are those of the system when they are recent enough, else downloaded when CMake runs.
+Boost (1.83), SQLite (3.37) and zlib (1.2.11) are those of the system when they are recent enough, else downloaded when CMake runs.
 Without libpq 12 or newer, everything else works and a `postgresql://` address is refused; CMake says so, with the command
 that installs it. `-DPostgreSQL_ROOT=<folder>`: one kept elsewhere; `-DCM_STORE_POSTGRESQL=ON` makes it an error, `OFF` does
 not look for it.
