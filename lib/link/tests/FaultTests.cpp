@@ -319,6 +319,9 @@ BOOST_AUTO_TEST_CASE(random_cuts_crash_nobody)
 {
     boost::asio::io_context io;
     TestServer server{io};
+    auto timing = fast_timing();
+    timing.missed_heartbeats = 5; // a freeze ends links too
+    server.options.timing = timing;
     std::size_t resyncs = 0;
     server.on_accept = [&](std::shared_ptr<Connection> connection) {
         connection->on<probe::Write>([&](probe::Write) { ++resyncs; });
@@ -329,7 +332,7 @@ BOOST_AUTO_TEST_CASE(random_cuts_crash_nobody)
     };
     server.listen();
     FaultProxy proxy{io, local(server.port())};
-    auto const clients = make_clients(io, server, proxy.port(), 10, 3000);
+    auto const clients = make_clients(io, server, proxy.port(), 10, 3000, timing);
     std::size_t replies = 0;
     std::size_t failures = 0;
     for (auto const& client : clients)

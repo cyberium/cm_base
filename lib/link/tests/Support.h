@@ -133,12 +133,14 @@ inline std::vector<std::uint8_t> pattern(std::size_t size, std::uint32_t seed = 
     return out;
 }
 
+// Silence is long, 2 s: a loaded machine holds the program for more than 100 ms, and a link that ends then is not what
+// most tests look at. Those that do say missed_heartbeats themselves.
 inline Timing fast_timing()
 {
     Timing timing;
     timing.handshake_timeout = std::chrono::seconds{3};
     timing.heartbeat_interval = std::chrono::milliseconds{20};
-    timing.missed_heartbeats = 5;
+    timing.missed_heartbeats = 100;
     timing.request_timeout = std::chrono::seconds{3};
     timing.linger = std::chrono::milliseconds{50};
     return timing;

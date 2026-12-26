@@ -102,15 +102,19 @@ struct Pair
 // sockets, then waits. The server's heartbeat is `heartbeat` (announced in Welcome: the client's too).
 struct FrozenPeer
 {
+    static constexpr std::uint32_t missed = 5;
+
     explicit FrozenPeer(std::chrono::milliseconds heartbeat)
     {
         server.options.timing.heartbeat_interval = heartbeat;
+        server.options.timing.missed_heartbeats = missed;
         server.on_accept = [this](const std::shared_ptr<Connection>&) { accepted = true; };
         server.listen();
         auto guard = boost::asio::make_work_guard(server_io);
         std::thread running{[this] { server_io.run(); }};
         auto key = new_key();
         auto options = server.client_options(key);
+        options.timing.missed_heartbeats = missed;
         auto connected = connect_once(io, tls_for(key), options, [this](const std::shared_ptr<Connection>& c) {
             c->on_close([this](const Error& error) { closed = error; });
         });
@@ -307,7 +311,7 @@ BOOST_AUTO_TEST_CASE(a_flush_longer_than_the_linger_delivers_everything)
 BOOST_AUTO_TEST_CASE(a_peer_that_reads_nothing_is_given_up_after_five_heartbeats_or_at_once_by_abort)
 {
     constexpr auto heartbeat = 300ms;
-    constexpr auto bound = heartbeat * 5; // missed_heartbeats in fast_timing()
+    constexpr auto bound = heartbeat * FrozenPeer::missed;
     {
         FrozenPeer peer{heartbeat};
         peer.queue(24'000'000);

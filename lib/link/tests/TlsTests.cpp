@@ -40,7 +40,7 @@ Timing fast_timing()
     Timing timing;
     timing.handshake_timeout = 2s;
     timing.heartbeat_interval = 20ms;
-    timing.missed_heartbeats = 5;
+    timing.missed_heartbeats = 100; // 2 s: a loaded machine holds the program for more than 100 ms
     timing.request_timeout = 2s;
     timing.linger = 50ms;
     return timing;
@@ -601,6 +601,7 @@ BOOST_FIXTURE_TEST_CASE(last_received_follows_the_heartbeats, Link)
 
 BOOST_FIXTURE_TEST_CASE(a_silent_peer_is_dropped, Link)
 {
+    server_options.timing.missed_heartbeats = 5;
     authority->pin(client_key.fingerprint(), PeerRole::game, "pc2");
     listen();
     auto hello = make_frame(raw(Opcode::hello), 0, 1, msg::Hello{protocol_version, "silent", 1, "", ""});
