@@ -149,7 +149,8 @@ BOOST_AUTO_TEST_CASE(a_crowd_is_admitted_by_slots)
 {
     boost::asio::io_context io;
     TestServer server{io};
-    server.options.admission = Admission{10, 100, 5s};
+    // Slow enough that a loaded machine, whose handshakes alone spread the crowd over a second, still refuses some.
+    server.options.admission = Admission{10, 20, 5s};
     server.options.timing = crowd_timing();
     std::size_t accepted = 0;
     server.on_accept = [&](std::shared_ptr<Connection>) { ++accepted; };
